@@ -137,11 +137,11 @@ export class UI {
       if (target && !target.disabled) onAction(target.dataset.action);
     });
 
-    // 對話框：關閉鈕、點背景關閉
+    // 對話框：關閉鈕、點背景關閉（data-static 的對話框不能點背景或按 Esc 關閉）
     document.querySelectorAll('.modal').forEach((modal) => {
       modal.inert = true;
       modal.addEventListener('click', (e) => {
-        if (e.target === modal || e.target.closest('[data-close]')) this.closeModal(modal.id);
+        if ((e.target === modal && !modal.hasAttribute('data-static')) || e.target.closest('[data-close]')) this.closeModal(modal.id);
       });
     });
     $('#confirm-ok').addEventListener('click', () => this.#resolveConfirm(true));
@@ -161,9 +161,12 @@ export class UI {
         onSetting(input.dataset.range, Number(input.value));
       });
     });
-    // 對電腦的難度與執子（執子以 BLACK / WHITE 數值儲存）
+    // 對電腦的難度與執子（執子以 BLACK / WHITE 數值儲存）；選「變態」時跳出「你確定嗎？」提示
     document.querySelectorAll('.segmented input').forEach((input) => {
-      input.addEventListener('change', () => onSetting(input.name, input.name === 'aiHuman' ? Number(input.value) : input.value));
+      input.addEventListener('change', () => {
+        if (input.name === 'aiLevel') $('#level-warn').hidden = input.value !== 'insane';
+        onSetting(input.name, input.name === 'aiHuman' ? Number(input.value) : input.value);
+      });
     });
 
     createDiagramDefs();
@@ -219,16 +222,16 @@ export class UI {
     if (id === 'modal-confirm') this.#resolveConfirm(false);
   }
 
-  /** 關閉最上層的對話框；沒有開啟中的對話框時回傳 false */
+  /** 關閉最上層的對話框（Esc）；沒有可關閉的對話框時回傳 false */
   closeTopModal() {
     const top = this.modalStack[this.modalStack.length - 1];
-    if (!top) return false;
+    if (!top || document.getElementById(top).hasAttribute('data-static')) return false;
     this.closeModal(top);
     return true;
   }
 
   closeAllModals() {
-    while (this.closeTopModal()) { /* 逐一關閉 */ }
+    while (this.modalStack.length) this.closeModal(this.modalStack[this.modalStack.length - 1]);
   }
 
   /** 確認對話框，回傳使用者是否按下確定 */
@@ -314,13 +317,14 @@ export class UI {
 
   /**
    * 電腦思考面板：勝率、細節文字與進度條。傳入 null 隱藏。
-   * @param {{winrate:number|null, detail:string, progress:number, thinking:boolean}|null} meter
+   * @param {{winrate:number|null, detail:string, progress:number, thinking:boolean, insane?:boolean}|null} meter
    */
   setAiMeter(meter) {
     const el = $('#ai-meter');
     el.hidden = !meter;
     if (!meter) return;
     el.classList.toggle('idle', !meter.thinking);
+    el.classList.toggle('insane', Boolean(meter.insane));
     $('#ai-winrate').textContent = meter.winrate === null ? 'AI 勝率 —' : `AI 勝率 ${Math.round(meter.winrate * 100)}%`;
     $('#ai-detail').textContent = meter.detail;
     const pct = Math.round(Math.min(1, Math.max(0, meter.progress)) * 100);
@@ -337,6 +341,38 @@ export class UI {
     this.el.actionsPlay.querySelector('[data-action="pass"]').disabled = !(playing && canAct);
     this.el.actionsPlay.querySelector('[data-action="resign"]').disabled = !playing;
     this.el.actionsPlay.querySelector('[data-action="undo"]').disabled = !canUndo;
+  }
+
+  /**
+   * 「變態」模型載入視窗：下載進度（MB）、建立推論引擎、失敗訊息
+   * @param {{phase:'start'|'download'|'init'|'error', loaded?:number, total?:number, cached?:boolean, message?:string}} p
+   */
+  showNnLoading(p) {
+    const mb = (bytes) => (bytes / 1048576).toFixed(1);
+    const failed = p.phase === 'error';
+    let text = '準備下載 KataGo 神經網路模型…';
+    let detail = '';
+    let progress = 0;
+    if (p.phase === 'download') {
+      text = p.cached ? '從瀏覽器快取讀取模型…' : '下載 KataGo 神經網路模型（只有第一次需要下載）…';
+      detail = `${mb(p.loaded)} / ${mb(p.total)} MB`;
+      progress = p.loaded / p.total;
+    } else if (p.phase === 'init') {
+      text = '建立推論引擎（優先使用 WebGPU，不支援時改用 WASM）…';
+      detail = '模型已就緒，正在初始化';
+      progress = 1;
+    } else if (failed) {
+      text = '無法載入神經網路（網路中斷，或瀏覽器不支援 WebAssembly／Web Worker）。已自動改用「困難」（MCTS）。';
+      detail = p.message;
+    }
+    $('#modal-nn').classList.toggle('failed', failed);
+    $('#nn-text').textContent = text;
+    $('#nn-detail').textContent = detail;
+    $('#nn-cancel').hidden = failed;
+    $('#nn-continue').hidden = !failed;
+    const pct = Math.round(Math.min(1, progress) * 100);
+    $('#nn-bar-fill').style.width = `${pct}%`;
+    $('#modal-nn .ai-bar').setAttribute('aria-valuenow', String(pct));
   }
 
   /* ---------------- 設定 ---------------- */

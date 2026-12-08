@@ -58,8 +58,8 @@ export class WorkerAi {
    * 思考下一手。被取消時 Promise 回傳 null。
    * @param {{moves:number[], komi:number, timeMs:number, onProgress?:(p:Object)=>void}} options
    */
-  think({ moves, komi, timeMs, onProgress }) {
-    return this.request('think', { moves, komi, timeMs }, onProgress);
+  think({ onProgress, ...options }) {
+    return this.request('think', options, onProgress);
   }
 
   /** 取消進行中的思考 */

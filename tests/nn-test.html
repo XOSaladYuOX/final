@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>1142927-FinalTerm 九路圍棋｜神經網路推論驗證</title>
+  <!-- 讓 GitHub Pages 也能 cross-origin isolation（WASM 多執行緒需要） -->
+  <script src="../coi-serviceworker.js"></script>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0; padding: 32px clamp(16px, 4vw, 48px);
+      font-family: "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif;
+      background: #0d0f14; color: #ece6da; line-height: 1.6;
+    }
+    h1 { font-family: "Noto Serif TC", "Songti TC", "PMingLiU", serif; font-weight: 600; margin: 0 0 4px; }
+    .sub { color: #9f998e; margin: 0 0 20px; }
+    h2 { font-size: 1rem; color: #e6c07b; margin: 26px 0 8px; letter-spacing: .05em; }
+    code { font-family: ui-monospace, Consolas, monospace; font-size: .9em; }
+    a { color: #e6c07b; }
+    .checks { display: grid; gap: 6px; max-width: 760px; }
+    .check { padding: 8px 14px; border-radius: 10px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); }
+    .check.ok { background: rgba(80,200,120,.13); border-color: rgba(80,200,120,.45); }
+    .check.bad { background: rgba(255,90,80,.13); border-color: rgba(255,90,80,.45); }
+    .check b { margin-right: 6px; }
+    .check.ok b::before { content: "✔ "; color: #6fe39a; }
+    .check.bad b::before { content: "✘ "; color: #ff7468; }
+    .check.run b::before { content: "… "; color: #e6c07b; }
+    table { border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: .9rem; }
+    th, td { padding: 4px 12px; text-align: left; border-bottom: 1px solid rgba(255,255,255,.07); }
+    th { color: #9f998e; font-weight: 500; }
+    td.bad { color: #ff9a90; }
+    .muted { color: #77716a; }
+  </style>
+</head>
+<body>
+  <h1>1142927-FinalTerm 九路圍棋 — 神經網路推論驗證</h1>
+  <p class="sub">
+    開啟後自動比對瀏覽器端（<code>js/nn-features.js</code>＋<code>js/nn-worker.js</code>）與 Python＋onnxruntime 的參考值
+    <code>tests/nn-reference.json</code>：特徵必須完全相同，policy、勝率、領先目數、ownership 誤差都要小於 1e-3。
+    網址參數 <code>?backend=wasm</code> 或 <code>?backend=webgpu</code> 可指定推論後端（預設自動選擇）。
+    <a href="../index.html">← 回到遊戲</a>
+  </p>
+
+  <div class="checks" id="checks"></div>
+
+  <h2>逐盤面誤差（最大絕對誤差）</h2>
+  <table>
+    <thead><tr><th>盤面</th><th>手數</th><th>特徵</th><th>合法手</th><th>policy</th><th>勝率</th><th>領先目數</th><th>ownership</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+
+  <script type="module">
+    import { NnState, rawFeatures, NUM_BIN, NUM_GLOBAL, AREA, PASS_POS } from '../js/nn-features.js';
+    import { WorkerAi } from '../js/ai-client.js';
+
+    const TOLERANCE = 1e-3;
+    const COLS = 'ABCDEFGHJ';
+    const backend = new URLSearchParams(location.search).get('backend') ?? 'auto';
+    const $ = (id) => document.getElementById(id);
+
+    /** 新增一項檢查，回傳設定結果的函式 */
+    function check(title) {
+      const el = document.createElement('div');
+      el.className = 'check run';
+      el.innerHTML = `<b></b><span></span>`;
+      el.querySelector('b').textContent = title;
+      $('checks').append(el);
+      return (ok, text) => {
+        el.className = `check ${ok ? 'ok' : 'bad'}`;
+        el.querySelector('span').textContent = text;
+      };
+    }
+
+    /** GTP 座標（E5、pass）→ 規則引擎座標（y*9+x，停一手為 -1） */
+    const toPoint = (c) => (c === 'pass' ? -1 : (9 - Number(c.slice(1))) * 9 + COLS.indexOf(c[0]));
+    const maxErr = (a, b) => a.reduce((m, v, i) => Math.max(m, Math.abs(v - b[i])), 0);
+    const fmt = (e) => (e < 1e-6 ? '< 1e-6' : e.toExponential(1));
+
+    async function run() {
+      const ref = await (await fetch('./nn-reference.json')).json();
+      const positions = ref.positions.map((p) => ({ ...p, points: p.moves.map(toPoint) }));
+
+      // 一、特徵編碼（不需要模型）
+      const doneFeatures = check('特徵編碼與 Python 參考值完全相同（22 個平面＋19 個全域特徵＋合法手）');
+      const featureRows = positions.map((p) => {
+        const state = NnState.fromMoves(p.points, p.komi);
+        const { bin, glob } = rawFeatures(state);
+        let featureOk = true;
+        for (let ch = 0; ch < NUM_BIN; ch++) {
+          const mine = [];
+          for (let q = 0; q < AREA; q++) if (bin[ch * AREA + q]) mine.push(q);
+          if (mine.join() !== [...p.binOnes[ch]].sort((a, b) => a - b).join()) featureOk = false;
+        }
+        for (let k = 0; k < NUM_GLOBAL; k++) if (Math.abs(glob[k] - p.global[k]) > 1e-6) featureOk = false;
+        const legal = state.legalMask();
+        let legalOk = true;
+        for (let q = 0; q <= PASS_POS; q++) if (legal[q] !== (p.policy[q] >= 0 ? 1 : 0)) legalOk = false;
+        return { featureOk, legalOk };
+      });
+      const featuresPass = featureRows.every((r) => r.featureOk && r.legalOk);
+      doneFeatures(featuresPass, `${featureRows.filter((r) => r.featureOk && r.legalOk).length} / ${positions.length} 個盤面一致`);
+
+      // 二、載入模型
+      const doneLoad = check('載入模型');
+      const ai = new WorkerAi(new URL('../js/nn-worker.js', import.meta.url));
+      const t0 = performance.now();
+      let info;
+      try {
+        info = await ai.request('init', { backend }, (p) => {
+          if (p.phase === 'download') doneLoad(true, `下載中 ${(p.loaded / 1048576).toFixed(1)} / ${(p.total / 1048576).toFixed(1)} MB${p.cached ? '（快取）' : ''}`);
+          else doneLoad(true, '建立推論工作階段…');
+        });
+      } catch (error) {
+        doneLoad(false, `失敗：${error.message}`);
+        window.nnTestResult = { pass: false, error: error.message };
+        return;
+      }
+      doneLoad(true, `後端 ${info.backend.toUpperCase()}${info.threads ? `（${info.threads} 執行緒）` : ''}・${info.modelMB.toFixed(1)} MB${info.cached ? '（來自快取）' : ''}・載入 ${(info.loadMs / 1000).toFixed(1)} 秒・crossOriginIsolated=${self.crossOriginIsolated}`);
+
+      // 三、推論輸出
+      const doneOut = check(`推論輸出與參考值一致（誤差 < ${TOLERANCE}）`);
+      const { results, evals, ms } = await ai.request('evaluate', { positions: positions.map((p) => ({ moves: p.points, komi: p.komi })) });
+      let worst = 0;
+      let outputsPass = true;
+      positions.forEach((p, i) => {
+        const r = results[i];
+        const legalIdx = p.policy.map((v, q) => (v >= 0 ? q : -1)).filter((q) => q >= 0);
+        const errs = [
+          maxErr(legalIdx.map((q) => r.policy[q]), legalIdx.map((q) => p.policy[q])),
+          Math.abs(r.winrate - p.winrate),
+          Math.abs(r.lead - p.lead),
+          maxErr(r.ownership, p.ownership),
+        ];
+        const ok = errs.every((e) => e < TOLERANCE);
+        outputsPass &&= ok;
+        worst = Math.max(worst, ...errs);
+        const tr = document.createElement('tr');
+        const cells = [p.name, p.moves.length,
+          featureRows[i].featureOk ? '一致' : '不同', featureRows[i].legalOk ? '一致' : '不同', ...errs.map(fmt)];
+        cells.forEach((text, k) => {
+          const td = document.createElement('td');
+          td.textContent = text;
+          if ((k === 2 && !featureRows[i].featureOk) || (k === 3 && !featureRows[i].legalOk) || (k >= 4 && errs[k - 4] >= TOLERANCE)) td.className = 'bad';
+          tr.append(td);
+        });
+        $('rows').append(tr);
+      });
+      doneOut(outputsPass, `最大誤差 ${fmt(worst)}・推論 ${evals} 次・每秒 ${(evals / (ms / 1000)).toFixed(1)} 次`);
+
+      window.nnTestResult = { pass: featuresPass && outputsPass, worst, backend: info.backend, info };
+    }
+    run();
+  </script>
+</body>
+</html>

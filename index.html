@@ -8,6 +8,8 @@
   <meta name="theme-color" content="#0b0d12">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23e3b365'/%3E%3Ccircle cx='25' cy='27' r='15' fill='%23151515'/%3E%3Ccircle cx='41' cy='39' r='15' fill='%23f7f2e7' stroke='%23c9bea8'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="css/style.css">
+  <!-- 讓 GitHub Pages 也能 cross-origin isolation：「變態」的 WASM 多執行緒推論需要 SharedArrayBuffer -->
+  <script src="coi-serviceworker.js"></script>
   <script type="module" src="js/main.js"></script>
 </head>
 <body data-turn="black">
@@ -152,7 +154,9 @@
           <label><input type="radio" name="aiLevel" value="easy"><span><b>簡單</b><small>隨機落子・適合入門</small></span></label>
           <label><input type="radio" name="aiLevel" value="normal"><span><b>普通</b><small>會提子救子・推演勝率</small></span></label>
           <label><input type="radio" name="aiLevel" value="hard"><span><b>困難</b><small>MCTS＋RAVE・每手數萬次模擬</small></span></label>
+          <label class="level-insane"><input type="radio" name="aiLevel" value="insane"><span><b>變態</b><small>KataGo 神經網路</small></span></label>
         </div>
+        <p class="level-warn" id="level-warn" role="status" hidden><b>你確定嗎？</b>「變態」是 KataGo 神經網路，一般玩家幾乎贏不了。第一次使用需下載約 28 MB 的模型。</p>
       </fieldset>
       <fieldset class="choice">
         <legend>執子</legend>
@@ -191,6 +195,11 @@
             <span>思考時間（困難）</span>
             <input type="range" min="1" max="10" step="1" data-range="thinkHard" aria-label="困難難度每手思考秒數">
             <output data-range-output="thinkHard">3 秒</output>
+          </div>
+          <div class="setting-row range">
+            <span>思考時間上限（變態）</span>
+            <input type="range" min="1" max="10" step="1" data-range="thinkInsane" aria-label="變態難度每手思考秒數上限">
+            <output data-range-output="thinkInsane">4 秒</output>
           </div>
           <label class="setting-row switch"><span>AI 視角（思考時顯示候選點與地盤預測）</span><input type="checkbox" data-setting="aiView"><i aria-hidden="true"></i></label>
         </section>
@@ -286,7 +295,7 @@
             <li><kbd>N</kbd> 新局</li>
             <li><kbd>Esc</kbd>／<kbd>右鍵</kbd> 開啟選單</li>
           </ul>
-          <p>對電腦時可選「簡單」或「普通」難度與執黑／執白；悔棋會連同電腦的應手一起撤回。</p>
+          <p>對電腦時可選「簡單」、「普通」、「困難」（MCTS）或「變態」（KataGo 神經網路）難度與執黑／執白；悔棋會連同電腦的應手一起撤回。</p>
         </section>
       </div>
     </div>
@@ -300,6 +309,20 @@
       <div class="modal-actions">
         <button class="btn" type="button" id="confirm-cancel">取消</button>
         <button class="btn primary" type="button" id="confirm-ok">確定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 「變態」：下載並載入神經網路模型（載入期間不能點背景關閉） -->
+  <div class="modal" id="modal-nn" role="dialog" aria-modal="true" aria-labelledby="nn-title" data-static>
+    <div class="modal-card glass narrow">
+      <header class="modal-head"><h2 id="nn-title">載入神經網路</h2></header>
+      <p class="nn-text" id="nn-text">準備下載 KataGo 神經網路模型…</p>
+      <div class="ai-bar" role="progressbar" aria-label="模型下載進度" aria-valuemin="0" aria-valuemax="100"><i id="nn-bar-fill"></i></div>
+      <p class="nn-detail" id="nn-detail"></p>
+      <div class="modal-actions">
+        <button class="btn" type="button" data-action="to-menu" id="nn-cancel">回主選單</button>
+        <button class="btn primary" type="button" data-action="nn-continue" id="nn-continue" hidden>用「困難」繼續</button>
       </div>
     </div>
   </div>
