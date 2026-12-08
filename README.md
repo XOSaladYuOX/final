@@ -2,10 +2,10 @@
 
 以純 HTML、CSS 與 JavaScript（ES Modules）製作的 9×9 圍棋網頁遊戲。可以雙人對戰，也可以和電腦下棋，採用中國規則數子法計分，並有完整的動畫和程式合成的音樂與音效。不需要建置工具、不使用任何外部函式庫或 CDN，下載後離線也能玩。
 
-**▶ 線上遊玩：<https://xosaladyuox.github.io/1142927-FinalTerm-Go/>**
+**▶ 線上遊玩：<https://xosaladyuox.github.io/final/>**
 （GitHub Pages 網址格式為 `https://<帳號>.github.io/1142927-FinalTerm-Go/`）
 
-規則測試頁：<https://xosaladyuox.github.io/1142927-FinalTerm-Go/tests/rules.test.html>
+規則測試頁：<https://xosaladyuox.github.io/final/tests/rules.test.html>
 
 ## 截圖
 
