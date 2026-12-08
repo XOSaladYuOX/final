@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>1142927-FinalTerm 九路圍棋</title>
+  <meta name="description" content="1142927-FinalTerm 九路圍棋：可雙人對戰或對電腦的 9×9 圍棋網頁遊戲，中國規則數子法計分。">
+  <meta name="theme-color" content="#0b0d12">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23e3b365'/%3E%3Ccircle cx='25' cy='27' r='15' fill='%23151515'/%3E%3Ccircle cx='41' cy='39' r='15' fill='%23f7f2e7' stroke='%23c9bea8'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/style.css">
+  <script type="module" src="js/main.js"></script>
+</head>
+<body data-turn="black">
+  <!-- 背景：隨輪替變換色調的光暈與七寶紋 -->
+  <div class="backdrop" aria-hidden="true">
+    <div class="glow glow-black"></div>
+    <div class="glow glow-white"></div>
+    <div class="pattern"></div>
+  </div>
+
+  <!-- 對局畫面 -->
+  <main id="game-screen" class="game-screen">
+    <div class="board-area">
+      <div class="board-wrap">
+        <canvas id="board" aria-label="九路棋盤，點擊交叉點落子"></canvas>
+      </div>
+    </div>
+
+    <aside class="panel glass" aria-label="對局資訊">
+      <header class="panel-head">
+        <div class="brand">
+          <span class="brand-code">1142927-FinalTerm</span>
+          <span class="brand-name">九路圍棋</span>
+        </div>
+        <div class="panel-tools">
+          <button class="icon-btn mute-toggle" type="button" data-action="toggle-mute" title="靜音（M）" aria-label="全部靜音" aria-pressed="false">
+            <svg class="ico-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18.2 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+            <svg class="ico-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
+          </button>
+          <button class="icon-btn" type="button" data-action="menu" title="選單（Esc）" aria-label="開啟選單">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="players">
+        <div class="turn-pill" aria-hidden="true"></div>
+        <div class="player" data-color="black">
+          <span class="player-stone stone-black" aria-hidden="true"></span>
+          <div class="player-info">
+            <span class="player-name" id="name-black">黑方</span>
+            <span class="player-clock" id="clock-black">00:00</span>
+          </div>
+          <div class="player-caps" title="提子數">
+            <span class="caps-label">提子</span>
+            <span class="caps-value" id="caps-black">0</span>
+          </div>
+        </div>
+        <div class="player" data-color="white">
+          <span class="player-stone stone-white" aria-hidden="true"></span>
+          <div class="player-info">
+            <span class="player-name" id="name-white">白方</span>
+            <span class="player-clock" id="clock-white">00:00</span>
+          </div>
+          <div class="player-caps" title="提子數">
+            <span class="caps-label">提子</span>
+            <span class="caps-value" id="caps-white">0</span>
+          </div>
+        </div>
+      </div>
+
+      <dl class="stats">
+        <div><dt>手數</dt><dd id="stat-moves">0</dd></div>
+        <div><dt>貼目</dt><dd id="stat-komi">7</dd></div>
+        <div><dt>上一手</dt><dd id="stat-last">—</dd></div>
+      </dl>
+
+      <p class="status" id="status" aria-live="polite">輪到黑方落子</p>
+
+      <div class="actions" id="actions-play">
+        <button class="btn" type="button" data-action="pass">停一手<kbd>P</kbd></button>
+        <button class="btn" type="button" data-action="undo">悔棋<kbd>U</kbd></button>
+        <button class="btn" type="button" data-action="resign">認輸</button>
+        <button class="btn" type="button" data-action="new-game">新局<kbd>N</kbd></button>
+      </div>
+      <div class="actions" id="actions-score" hidden>
+        <button class="btn primary" type="button" data-action="score-confirm">確認計分</button>
+        <button class="btn" type="button" data-action="score-auto">自動判斷死子</button>
+        <button class="btn" type="button" data-action="score-resume">繼續對局</button>
+      </div>
+
+      <p class="shortcuts">P 停一手 · U 悔棋 · M 靜音 · N 新局 · Esc 選單</p>
+    </aside>
+  </main>
+
+  <!-- 主選單 -->
+  <section id="menu" class="overlay menu" aria-label="主選單">
+    <div class="menu-card glass">
+      <div class="menu-stones" aria-hidden="true"><span class="stone-black"></span><span class="stone-white"></span></div>
+      <h1 class="title"><span class="title-code">1142927-FinalTerm</span> <span class="title-main">九路圍棋</span></h1>
+      <p class="subtitle">方寸之間・黑白相映</p>
+      <div class="menu-buttons">
+        <button class="btn big" type="button" data-action="continue" id="menu-continue" hidden>繼續對局</button>
+        <button class="btn big primary" type="button" data-action="open-ai">對電腦</button>
+        <button class="btn big" type="button" data-action="start-pvp">雙人對戰</button>
+        <button class="btn big" type="button" data-action="open-settings">設定</button>
+        <button class="btn big" type="button" data-action="open-rules">規則說明</button>
+      </div>
+      <p class="menu-foot">九路盤・中國規則數子法・貼目 <span id="menu-komi">7</span></p>
+    </div>
+  </section>
+
+  <!-- 點擊開始：瀏覽器需要使用者互動後才能播放聲音 -->
+  <div id="splash" class="overlay splash" role="button" tabindex="0" aria-label="點擊開始">
+    <div class="splash-inner">
+      <div class="menu-stones" aria-hidden="true"><span class="stone-black"></span><span class="stone-white"></span></div>
+      <p class="title"><span class="title-code">1142927-FinalTerm</span> <span class="title-main">九路圍棋</span></p>
+      <p class="splash-hint">點擊開始</p>
+      <p class="splash-note">點擊後將啟動背景音樂與音效，可在設定中調整</p>
+    </div>
+  </div>
+
+  <!-- 對局中的選單（Esc／右鍵） -->
+  <div class="modal" id="modal-pause" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+    <div class="modal-card glass narrow">
+      <header class="modal-head"><h2 id="pause-title">選單</h2><button class="icon-btn" type="button" data-close aria-label="關閉">✕</button></header>
+      <div class="menu-buttons">
+        <button class="btn big primary" type="button" data-close>繼續</button>
+        <button class="btn big" type="button" data-action="new-game">新局</button>
+        <button class="btn big" type="button" data-action="open-settings">設定</button>
+        <button class="btn big" type="button" data-action="open-rules">規則說明</button>
+        <button class="btn big" type="button" data-action="to-menu">回主選單</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 對電腦：選擇難度與執子顏色 -->
+  <div class="modal" id="modal-ai" role="dialog" aria-modal="true" aria-labelledby="ai-title">
+    <div class="modal-card glass narrow">
+      <header class="modal-head"><h2 id="ai-title">對電腦</h2><button class="icon-btn" type="button" data-close aria-label="關閉">✕</button></header>
+      <fieldset class="choice">
+        <legend>難度</legend>
+        <div class="segmented">
+          <label><input type="radio" name="aiLevel" value="easy"><span><b>簡單</b><small>隨機落子・適合入門</small></span></label>
+          <label><input type="radio" name="aiLevel" value="normal"><span><b>普通</b><small>會提子救子・推演勝率</small></span></label>
+        </div>
+      </fieldset>
+      <fieldset class="choice">
+        <legend>執子</legend>
+        <div class="segmented">
+          <label><input type="radio" name="aiHuman" value="1"><span><i class="stone-black" aria-hidden="true"></i><b>執黑</b><small>先手</small></span></label>
+          <label><input type="radio" name="aiHuman" value="2"><span><i class="stone-white" aria-hidden="true"></i><b>執白</b><small>後手・得貼目</small></span></label>
+        </div>
+      </fieldset>
+      <div class="modal-actions">
+        <button class="btn" type="button" data-close>取消</button>
+        <button class="btn primary" type="button" data-action="start-ai">開始對局</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 設定 -->
+  <div class="modal" id="modal-settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-card glass">
+      <header class="modal-head"><h2 id="settings-title">設定</h2><button class="icon-btn" type="button" data-close aria-label="關閉">✕</button></header>
+      <div class="settings">
+        <section>
+          <h3>對局</h3>
+          <div class="setting-row">
+            <span>貼目（白方加分）</span>
+            <div class="stepper">
+              <button class="icon-btn" type="button" data-action="komi-down" aria-label="減少貼目">−</button>
+              <output id="komi-output">7</output>
+              <button class="icon-btn" type="button" data-action="komi-up" aria-label="增加貼目">＋</button>
+            </div>
+          </div>
+          <label class="setting-row switch"><span>觸控二次確認落子</span><input type="checkbox" data-setting="touchConfirm"><i aria-hidden="true"></i></label>
+        </section>
+        <section>
+          <h3>畫面</h3>
+          <label class="setting-row switch"><span>動畫效果</span><input type="checkbox" data-setting="motion"><i aria-hidden="true"></i></label>
+          <label class="setting-row switch"><span>叫吃警示（只剩一氣的棋閃爍）</span><input type="checkbox" data-setting="atariWarning"><i aria-hidden="true"></i></label>
+          <label class="setting-row switch"><span>顯示座標</span><input type="checkbox" data-setting="showCoords"><i aria-hidden="true"></i></label>
+        </section>
+        <section>
+          <h3>聲音</h3>
+          <div class="setting-row volume">
+            <span>背景音樂</span>
+            <input type="range" min="0" max="100" step="1" data-volume="bgmVolume" aria-label="背景音樂音量">
+            <button class="icon-btn mute-toggle" type="button" data-action="mute-bgm" data-mute="bgmMuted" aria-label="背景音樂靜音" aria-pressed="false">
+              <svg class="ico-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18.2 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+              <svg class="ico-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
+            </button>
+          </div>
+          <div class="setting-row volume">
+            <span>音效</span>
+            <input type="range" min="0" max="100" step="1" data-volume="sfxVolume" aria-label="音效音量">
+            <button class="icon-btn mute-toggle" type="button" data-action="mute-sfx" data-mute="sfxMuted" aria-label="音效靜音" aria-pressed="false">
+              <svg class="ico-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18.2 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+              <svg class="ico-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
+            </button>
+          </div>
+          <p class="setting-note">所有音樂與音效皆以 Web Audio API 即時合成。</p>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- 規則說明 -->
+  <div class="modal" id="modal-rules" role="dialog" aria-modal="true" aria-labelledby="rules-title">
+    <div class="modal-card glass wide">
+      <header class="modal-head"><h2 id="rules-title">規則說明</h2><button class="icon-btn" type="button" data-close aria-label="關閉">✕</button></header>
+      <div class="rules">
+        <section class="rule">
+          <h3><span class="rule-no">一</span>基本玩法</h3>
+          <p>黑先白後，雙方輪流把棋子下在<strong>線的交叉點</strong>上，下了就不能移動。目標是用自己的棋子圍出比對方更大的地盤。</p>
+        </section>
+        <section class="rule">
+          <h3><span class="rule-no">二</span>氣</h3>
+          <p>棋子上、下、左、右相鄰的空點就是它的<strong>氣</strong>。連在一起的同色棋子是一個整體，共用所有的氣。</p>
+          <div class="figures">
+            <figure><div data-diagram="liberty"></div><figcaption>單獨一顆子有 4 口氣（＋）</figcaption></figure>
+            <figure><div data-diagram="libertyGroup"></div><figcaption>相連的兩顆子共有 6 口氣</figcaption></figure>
+            <figure><div data-diagram="libertyEdge"></div><figcaption>角上的子只有 2 口氣</figcaption></figure>
+          </div>
+        </section>
+        <section class="rule">
+          <h3><span class="rule-no">三</span>提子</h3>
+          <p>把對方棋子的氣全部堵住，就能把它從棋盤上<strong>提走</strong>。被提走的子越多，對方損失越大。</p>
+          <div class="figures">
+            <figure><div data-diagram="captureBefore"></div><figcaption>白子只剩 1 口氣（被叫吃）</figcaption></figure>
+            <figure><div data-diagram="captureAfter"></div><figcaption>黑下在標記處，白子被提走</figcaption></figure>
+          </div>
+        </section>
+        <section class="rule">
+          <h3><span class="rule-no">四</span>禁止自殺</h3>
+          <p>不能下在「下了之後自己沒有氣」的地方。<strong>例外</strong>：如果這一手能提掉對方的子，提子後就有氣了，可以下。</p>
+          <div class="figures">
+            <figure><div data-diagram="suicide"></div><figcaption>白不能下在 ✕：下了沒有氣</figcaption></figure>
+            <figure><div data-diagram="suicideCapture"></div><figcaption>白下在標記處能提掉上方黑子，合法</figcaption></figure>
+          </div>
+        </section>
+        <section class="rule">
+          <h3><span class="rule-no">五</span>劫</h3>
+          <p>雙方可以互相提一子的形狀叫做<strong>劫</strong>。為了避免無限循環，被提的一方<strong>不能立刻提回</strong>，必須先在別處下一手（稱為「找劫材」），下一輪才能提回。本遊戲更嚴格地禁止任何讓全盤局面重複的著手。</p>
+          <div class="figures">
+            <figure><div data-diagram="koTake"></div><figcaption>黑下在標記處，提掉一顆白子</figcaption></figure>
+            <figure><div data-diagram="koBan"></div><figcaption>白不能立即在 ✕ 提回</figcaption></figure>
+          </div>
+        </section>
+        <section class="rule">
+          <h3><span class="rule-no">六</span>終局與計分（數子法）</h3>
+          <p>雙方<strong>連續停一手</strong>時對局結束。接著點選盤上已無法活的<strong>死子</strong>（可按「自動判斷死子」由電腦先標記），確認後計分：</p>
+          <p class="formula">得分 ＝ 盤上活子數 ＋ 圍住的空點（地）</p>
+          <p>只被同一色包圍的空點才算地；同時接觸黑白兩色的空點不屬於任何一方。因為黑方先下佔便宜，白方另外加上<strong>貼目</strong>（預設 7 目，可在設定調整）。分數高的一方獲勝；也可以隨時認輸。</p>
+          <div class="figures">
+            <figure><div data-diagram="score"></div><figcaption>黑 7 子＋5 地＝12；白 6 子＋7 地＝13（另加貼目）</figcaption></figure>
+          </div>
+        </section>
+        <section class="rule">
+          <h3><span class="rule-no">七</span>操作方式</h3>
+          <ul class="keys">
+            <li><kbd>滑鼠左鍵</kbd> 落子（移到交叉點會預覽）</li>
+            <li><kbd>觸控</kbd> 點一下預覽、再點一次確認</li>
+            <li><kbd>P</kbd> 停一手</li>
+            <li><kbd>U</kbd>／<kbd>Ctrl</kbd>+<kbd>Z</kbd> 悔棋</li>
+            <li><kbd>M</kbd> 靜音／取消靜音</li>
+            <li><kbd>N</kbd> 新局</li>
+            <li><kbd>Esc</kbd>／<kbd>右鍵</kbd> 開啟選單</li>
+          </ul>
+          <p>對電腦時可選「簡單」或「普通」難度與執黑／執白；悔棋會連同電腦的應手一起撤回。</p>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- 確認對話框 -->
+  <div class="modal" id="modal-confirm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="modal-card glass narrow">
+      <header class="modal-head"><h2 id="confirm-title">確認</h2></header>
+      <p class="confirm-text" id="confirm-text"></p>
+      <div class="modal-actions">
+        <button class="btn" type="button" id="confirm-cancel">取消</button>
+        <button class="btn primary" type="button" id="confirm-ok">確定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 終局結果 -->
+  <div class="modal" id="modal-result" role="dialog" aria-modal="true" aria-labelledby="result-title">
+    <div class="modal-card glass result-card">
+      <p class="result-kicker">對局結束</p>
+      <h2 class="result-title" id="result-title">黑方勝</h2>
+      <p class="result-sub" id="result-sub"></p>
+      <div class="score-table" id="score-table">
+        <div class="score-col" data-color="black">
+          <span class="player-stone stone-black" aria-hidden="true"></span>
+          <span class="score-name" id="score-name-black">黑方</span>
+          <dl>
+            <div><dt>子</dt><dd id="score-black-stones">0</dd></div>
+            <div><dt>地</dt><dd id="score-black-territory">0</dd></div>
+            <div class="muted"><dt>貼目</dt><dd>—</dd></div>
+          </dl>
+          <span class="score-total" id="score-black-total">0</span>
+        </div>
+        <div class="score-col" data-color="white">
+          <span class="player-stone stone-white" aria-hidden="true"></span>
+          <span class="score-name" id="score-name-white">白方</span>
+          <dl>
+            <div><dt>子</dt><dd id="score-white-stones">0</dd></div>
+            <div><dt>地</dt><dd id="score-white-territory">0</dd></div>
+            <div><dt>貼目</dt><dd id="score-white-komi">0</dd></div>
+          </dl>
+          <span class="score-total" id="score-white-total">0</span>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn" type="button" data-close>檢視棋盤</button>
+        <button class="btn" type="button" data-action="to-menu">主選單</button>
+        <button class="btn primary" type="button" data-action="play-again">再來一局</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <canvas id="fx" aria-hidden="true"></canvas>
+
+  <noscript><div class="load-error">這個遊戲需要啟用 JavaScript 才能執行。</div></noscript>
+  <div class="load-error" id="load-error" hidden>
+    遊戲程式沒有載入。若是直接以檔案（file://）開啟，瀏覽器會封鎖 ES Module；
+    請改用本機伺服器（例如在專案資料夾執行 <code>python -m http.server</code> 後開啟 http://localhost:8000），
+    或使用 GitHub Pages 線上版。
+  </div>
+  <script>
+    // ES Module 若因 file:// 限制無法載入，顯示說明
+    setTimeout(function () {
+      if (!window.__go9Ready) document.getElementById('load-error').hidden = false;
+    }, 3000);
+  </script>
+</body>
+</html>

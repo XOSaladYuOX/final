@@ -1,0 +1,666 @@
+/**
+ * main.js — 進入點：初始化並串接規則、遊戲流程、繪製與介面
+ *
+ * App 負責：
+ *  - 讀寫 localStorage（設定與目前棋局）
+ *  - 滑鼠／觸控／鍵盤輸入 → 遊戲動作
+ *  - 遊戲狀態 → 棋盤繪製與面板更新
+ *  - 計時、點死子、終局結果
+ *  - 第一次點擊後啟動音訊，並在各種動作時播放音效
+ *  - 串接各種動畫，動畫播放期間鎖定輸入
+ *  - 對電腦模式：輪到電腦時顯示「思考中…」並在背景計算下一手
+ */
+import { Game, PASS } from './game.js';
+import { BLACK, WHITE, EMPTY, opponent, stonesInAtari, toCoord } from './rules.js';
+import { BoardRenderer, FxLayer } from './renderer.js';
+import { motion } from './tween.js';
+import { UI } from './ui.js';
+import { AudioEngine } from './audio.js';
+import { chooseMove, estimateDead } from './ai.js';
+
+const SETTINGS_KEY = 'go9-1142927:settings';
+const GAME_KEY = 'go9-1142927:game';
+const DEFAULT_SETTINGS = {
+  komi: 7,
+  atariWarning: true,
+  showCoords: true,
+  touchConfirm: true,
+  bgmVolume: 0.6,
+  sfxVolume: 0.8,
+  bgmMuted: false,
+  sfxMuted: false,
+  aiLevel: 'normal',
+  aiHuman: BLACK,
+  // 系統設定「減少動態效果」時預設關閉動畫
+  motion: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+};
+const AUDIO_KEYS = ['bgmVolume', 'sfxVolume', 'bgmMuted', 'sfxMuted'];
+const AI_LEVEL_NAME = { easy: '簡單', normal: '普通' };
+const AI_TIME = 450; // 電腦每手的推演時間（毫秒）
+const ILLEGAL_MESSAGE = {
+  occupied: '這裡已經有棋子了',
+  suicide: '禁止自殺：這手下了之後沒有氣，也提不到對方的子',
+  ko: '劫：不能立即提回，請先在別處下一手',
+  superko: '全局同形：這手會讓盤面回到之前出現過的局面',
+};
+
+/** 等待指定毫秒（不受動畫設定影響） */
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+}
+
+/** 讀取 localStorage 中的 JSON；不存在或格式錯誤時回傳 null */
+function readJSON(key) {
+  try {
+    return JSON.parse(localStorage.getItem(key));
+  } catch {
+    return null;
+  }
+}
+
+/** 寫入 localStorage；無痕模式等無法儲存的情況直接略過 */
+function writeJSON(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* 無法儲存時不影響遊戲進行 */
+  }
+}
+
+class App {
+  constructor() {
+    this.settings = { ...DEFAULT_SETTINGS, ...readJSON(SETTINGS_KEY) };
+    this.canvas = document.getElementById('board');
+    this.renderer = new BoardRenderer(this.canvas);
+    this.fx = new FxLayer(document.getElementById('fx'));
+    this.audio = new AudioEngine();
+    this.started = false;
+    this.ui = new UI({
+      onAction: (name) => this.#onAction(name),
+      onSetting: (key, value) => this.#onSetting(key, value),
+    });
+    this.mode = { type: 'pvp' };
+    this.game = new Game({ komi: this.settings.komi });
+    this.screen = 'menu';
+    this.pointerType = 'mouse';
+    this.touchPreview = -1;
+    this.clockLast = performance.now();
+    this.clockTicks = 0;
+    this.busy = 0;                                       // 進行中的動畫數，> 0 時鎖定輸入
+    this.pendingCaptures = { [BLACK]: 0, [WHITE]: 0 };  // 還在飛向計數器的提子粒子
+    this.fxGeneration = 0;                               // 悔棋或新局後，舊的粒子回呼不再生效
+    this.thinking = false;                               // 電腦是否正在計算（避免重複開始）
+    this.aiToken = 0;                                    // 每次思考的編號，用來取消過時的計算
+
+    this.#applyMotion();
+    this.renderer.setOptions({ showCoords: this.settings.showCoords, atariWarning: this.settings.atariWarning });
+    this.ui.fillSettings(this.settings);
+    this.#syncAudio();
+    this.#restoreSavedGame();
+    this.#bindInput();
+    setInterval(() => this.#tickClock(), 250);
+    this.#syncAll();
+    this.#showMenu();
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* 存檔                                                              */
+  /* ---------------------------------------------------------------- */
+
+  #restoreSavedGame() {
+    const saved = readJSON(GAME_KEY);
+    if (!saved?.game) return;
+    try {
+      this.game = Game.deserialize(saved.game);
+      this.mode = saved.mode?.type === 'ai' ? saved.mode : { type: 'pvp' };
+    } catch {
+      this.game = new Game({ komi: this.settings.komi });
+    }
+  }
+
+  #save() {
+    writeJSON(GAME_KEY, { mode: this.mode, game: this.game.serialize() });
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* 輸入                                                              */
+  /* ---------------------------------------------------------------- */
+
+  #bindInput() {
+    // 點擊開始：此時才建立 AudioContext（瀏覽器的自動播放限制）
+    document.getElementById('splash').addEventListener('click', () => this.#start());
+    // 所有按鈕與開關的點擊音效
+    document.addEventListener('click', (e) => {
+      if (e.target.closest('button, .switch input')) this.audio.click();
+    });
+
+    const c = this.canvas;
+    c.addEventListener('pointerdown', (e) => { this.pointerType = e.pointerType; });
+    c.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'mouse') this.#updateHover(this.renderer.pointAt(e.clientX, e.clientY));
+    });
+    c.addEventListener('pointerleave', (e) => {
+      if (e.pointerType === 'mouse') this.renderer.setHover(null);
+    });
+    c.addEventListener('click', (e) => this.#onBoardClick(this.renderer.pointAt(e.clientX, e.clientY)));
+
+    // 右鍵開啟選單
+    document.getElementById('game-screen').addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (this.screen === 'game' && !this.ui.isModalOpen) this.ui.openModal('modal-pause');
+    });
+
+    window.addEventListener('keydown', (e) => this.#onKey(e));
+    window.addEventListener('pagehide', () => this.#save());
+    document.addEventListener('visibilitychange', () => {
+      this.clockLast = performance.now();
+      if (document.hidden) this.#save();
+    });
+  }
+
+  #start() {
+    if (this.started) return;
+    this.started = true;
+    this.audio.unlock();
+    this.audio.startMusic();
+    this.audio.click();
+    this.ui.hideSplash();
+  }
+
+  #onKey(e) {
+    if (!this.started) {
+      this.#start();
+      return;
+    }
+    const key = e.key.toLowerCase();
+    if (key === 'escape') {
+      if (this.ui.closeTopModal()) return;
+      if (this.screen === 'game') this.ui.openModal('modal-pause');
+      return;
+    }
+    if (this.ui.isModalOpen || this.screen !== 'game' || e.repeat) return;
+    if ((e.ctrlKey || e.metaKey) && key === 'z') {
+      e.preventDefault();
+      this.#undo();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (key === 'p') this.#humanPass();
+    else if (key === 'u') this.#undo();
+    else if (key === 'm') this.#toggleMuteAll();
+    else if (key === 'n') this.#confirmNewGame();
+  }
+
+  #onAction(name) {
+    switch (name) {
+      case 'start-pvp': this.ui.closeAllModals(); this.#startGame({ type: 'pvp' }); break;
+      case 'open-ai': this.ui.openModal('modal-ai'); break;
+      case 'start-ai':
+        this.ui.closeAllModals();
+        this.#startGame({ type: 'ai', level: this.settings.aiLevel, human: this.settings.aiHuman });
+        break;
+      case 'continue': this.#enterGame(); break;
+      case 'menu': this.ui.openModal('modal-pause'); break;
+      case 'pass': this.#humanPass(); break;
+      case 'undo': this.#undo(); break;
+      case 'resign': this.#resign(); break;
+      case 'new-game': this.#confirmNewGame(); break;
+      case 'score-confirm': this.#confirmScore(); break;
+      case 'score-auto': this.#autoDead(); break;
+      case 'score-resume': this.#resumePlay(); break;
+      case 'open-settings': this.ui.openModal('modal-settings'); break;
+      case 'open-rules': this.ui.openModal('modal-rules'); break;
+      case 'to-menu': this.ui.closeAllModals(); this.#showMenu(); break;
+      case 'play-again': this.ui.closeAllModals(); this.#startGame(this.mode); break;
+      case 'komi-down': this.#setKomi(this.settings.komi - 0.5); break;
+      case 'komi-up': this.#setKomi(this.settings.komi + 0.5); break;
+      case 'toggle-mute': this.#toggleMuteAll(); break;
+      case 'mute-bgm': this.#onSetting('bgmMuted', !this.settings.bgmMuted); break;
+      case 'mute-sfx': this.#onSetting('sfxMuted', !this.settings.sfxMuted); break;
+      default: break;
+    }
+  }
+
+  #onSetting(key, value) {
+    this.settings[key] = value;
+    writeJSON(SETTINGS_KEY, this.settings);
+    if (key === 'showCoords' || key === 'atariWarning') this.renderer.setOptions({ [key]: value });
+    if (AUDIO_KEYS.includes(key)) this.#syncAudio();
+    if (key === 'motion') this.#applyMotion();
+  }
+
+  #applyMotion() {
+    motion.enabled = this.settings.motion;
+    document.body.classList.toggle('no-motion', !this.settings.motion);
+  }
+
+  /** M 鍵：只要有任一項未靜音就全部靜音，否則全部取消靜音 */
+  #toggleMuteAll() {
+    const mute = !(this.settings.bgmMuted && this.settings.sfxMuted);
+    this.settings.bgmMuted = mute;
+    this.settings.sfxMuted = mute;
+    writeJSON(SETTINGS_KEY, this.settings);
+    this.#syncAudio();
+    this.ui.toast(mute ? '已靜音' : '已開啟聲音');
+  }
+
+  #syncAudio() {
+    const levels = Object.fromEntries(AUDIO_KEYS.map((k) => [k, this.settings[k]]));
+    this.audio.setLevels(levels);
+    this.ui.setAudioState(levels);
+  }
+
+  #setKomi(value) {
+    const komi = Math.min(15, Math.max(0, Math.round(value * 2) / 2));
+    this.settings.komi = komi;
+    writeJSON(SETTINGS_KEY, this.settings);
+    this.ui.setKomi(komi);
+    // 尚未終局的棋局也一併套用新的貼目
+    if (this.game.phase !== 'ended') {
+      this.game.komi = komi;
+      this.#syncAll();
+      this.#save();
+    }
+  }
+
+  /** 目前能否操作棋盤（在對局畫面、沒有對話框、沒有動畫正在播放） */
+  #inputReady() {
+    return this.screen === 'game' && !this.ui.isModalOpen && this.busy === 0;
+  }
+
+  /** 等待動畫結束，期間鎖定輸入，避免連點出錯 */
+  async #locked(promise) {
+    this.busy++;
+    try {
+      await promise;
+    } finally {
+      this.busy--;
+    }
+  }
+
+  /** 讓還在飛行中的提子粒子失效（悔棋、新局時） */
+  #resetFx() {
+    this.fxGeneration++;
+    this.pendingCaptures = { [BLACK]: 0, [WHITE]: 0 };
+  }
+
+  /** 輪到的是不是人類玩家 */
+  #isHumanTurn() {
+    return this.mode.type === 'pvp' || this.game.toPlay === this.mode.human;
+  }
+
+  /** 對電腦模式中，是否輪到電腦下 */
+  #isAiTurn() {
+    return this.mode.type === 'ai' && this.game.phase === 'playing' && this.game.toPlay !== this.mode.human;
+  }
+
+  #updateHover(point) {
+    if (point < 0 || !this.#inputReady() || this.game.phase !== 'playing' || !this.#isHumanTurn()) {
+      this.renderer.setHover(null);
+      return;
+    }
+    this.renderer.setHover({ point, color: this.game.toPlay, legal: this.game.check(point).ok });
+  }
+
+  #clearPreview() {
+    this.touchPreview = -1;
+    this.renderer.setHover(null);
+  }
+
+  #onBoardClick(point) {
+    if (!this.#inputReady()) return;
+    const { phase } = this.game;
+
+    // 點死子模式：點棋串切換死活
+    if (phase === 'scoring') {
+      if (point >= 0 && this.game.toggleDead(point)) {
+        this.#syncAll();
+        this.#save();
+      }
+      return;
+    }
+    if (phase !== 'playing' || !this.#isHumanTurn()) return;
+    if (point < 0) {
+      this.#clearPreview();
+      return;
+    }
+
+    const check = this.game.check(point);
+    if (!check.ok) {
+      this.#illegal(check, point);
+      return;
+    }
+    // 觸控：第一次點只顯示預覽，再點同一點才落子
+    const isTouch = this.pointerType === 'touch' || this.pointerType === 'pen';
+    if (isTouch && this.settings.touchConfirm && this.touchPreview !== point) {
+      this.touchPreview = point;
+      this.renderer.setHover({ point, color: this.game.toPlay, legal: true });
+      this.ui.setStatus(`預覽 ${toCoord(point, this.game.size)}：再點一次確認落子`);
+      return;
+    }
+    this.#play(point);
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* 遊戲動作                                                          */
+  /* ---------------------------------------------------------------- */
+
+  #names() {
+    if (this.mode.type !== 'ai') return { [BLACK]: '黑方', [WHITE]: '白方' };
+    const { human, level } = this.mode;
+    return { [human]: '你', [opponent(human)]: `電腦・${AI_LEVEL_NAME[level]}` };
+  }
+
+  /** 輪到電腦：計算下一手，並至少等待 0.4～0.8 秒再落子；悔棋、新局或回主選單時取消 */
+  async #aiTurn() {
+    if (this.thinking || this.screen !== 'game' || !this.#isAiTurn()) return;
+    const token = ++this.aiToken;
+    const cancelled = () => token !== this.aiToken;
+    this.thinking = true;
+    const started = performance.now();
+    const minDelay = 400 + Math.random() * 400;
+    const move = await chooseMove(this.game, this.mode.level, { timeLimit: AI_TIME, isCancelled: cancelled });
+    await sleep(minDelay - (performance.now() - started));
+    // 對話框開著或動畫還在播放時，等它們結束再下
+    while (!cancelled() && !this.#inputReady()) await sleep(120);
+    if (cancelled()) return;
+    this.thinking = false;
+    if (move === PASS) this.#pass();
+    else await this.#play(move);
+  }
+
+  /** 取消電腦正在進行的思考 */
+  #cancelAi() {
+    this.aiToken++;
+    this.thinking = false;
+  }
+
+  async #play(point) {
+    const result = this.game.play(point);
+    if (!result.ok) return;
+    this.#clearPreview();
+    await this.#locked(this.#animateMove(result));
+    this.#afterMove();
+  }
+
+  /** 落子回彈與漣漪；被提的子依序消失，化成粒子飛向提子方的計數器 */
+  async #animateMove({ color, point, captured }) {
+    this.pendingCaptures[color] += captured.length;
+    this.#syncAll();
+    this.audio.stone();
+    const drop = this.renderer.placeStone(point);
+    if (captured.length) {
+      const generation = this.fxGeneration;
+      const target = this.ui.captureTarget(color);
+      this.audio.capture(captured.length, 0.14);
+      await this.renderer.captureStones(captured, opponent(color), (from) => {
+        this.fx.burst(from, target, opponent(color), () => {
+          if (generation !== this.fxGeneration) return;
+          this.pendingCaptures[color]--;
+          this.ui.bumpCaptures(color, this.game.captures[color] - this.pendingCaptures[color]);
+        });
+      });
+    }
+    await drop;
+  }
+
+  /** 非法手：該點閃紅、播放錯誤音效、提示原因 */
+  #illegal(check, point) {
+    const key = check.reason === 'ko' && check.superko ? 'superko' : check.reason;
+    this.ui.toast(ILLEGAL_MESSAGE[key], 'error');
+    this.audio.illegal();
+    this.renderer.flashIllegal(point);
+  }
+
+  #humanPass() {
+    if (!this.#inputReady() || this.game.phase !== 'playing' || !this.#isHumanTurn()) return;
+    this.#pass();
+  }
+
+  #pass() {
+    const color = this.game.toPlay;
+    this.game.pass();
+    this.audio.pass();
+    this.#clearPreview();
+    this.ui.toast(`${this.#names()[color]}停一手`);
+    this.#afterMove();
+  }
+
+  /** 落子或停一手之後：更新畫面、存檔、檢查是否終局，輪到電腦時讓它思考 */
+  #afterMove() {
+    const scoring = this.game.phase === 'scoring';
+    // 對電腦時由電腦先判斷死子，玩家可再點擊修正
+    if (scoring && this.mode.type === 'ai') this.game.setDead(estimateDead(this.game));
+    this.#syncAll();
+    this.#save();
+    if (scoring) {
+      this.ui.toast(this.mode.type === 'ai'
+        ? '雙方連續停一手：已自動標記死子，可點擊棋串修正後確認計分'
+        : '雙方連續停一手，對局結束：請點擊棋串標記死子');
+      this.#locked(this.renderer.revealTerritory());
+    }
+    this.#aiTurn();
+  }
+
+  #undo() {
+    if (!this.#inputReady()) return;
+    const g = this.game;
+    const resigned = g.result?.reason === 'resign';
+    if (!this.#canUndo() || !g.undo()) {
+      this.ui.toast('沒有可以悔的棋');
+      return;
+    }
+    if (this.mode.type === 'ai') {
+      // 對電腦時連同電腦的應手一起撤回，直到再次輪到玩家（撤銷認輸則只撤銷認輸）
+      this.#cancelAi();
+      while (!resigned && g.toPlay !== this.mode.human && g.undo());
+    }
+    this.#resetFx();
+    this.#clearPreview();
+    this.#syncAll();
+    this.#save();
+    this.#aiTurn();
+  }
+
+  /** 對電腦時，至少要有一手玩家自己的棋才能悔棋 */
+  #canUndo() {
+    const g = this.game;
+    if (g.phase === 'ended') return true;
+    if (this.mode.type === 'ai') return g.moves.some((m) => m.color === this.mode.human);
+    return g.moveNumber > 0;
+  }
+
+  async #resign() {
+    if (!this.#inputReady() || this.game.phase !== 'playing') return;
+    const vsAi = this.mode.type === 'ai';
+    const color = vsAi ? this.mode.human : this.game.toPlay;
+    const message = vsAi ? '確定要認輸嗎？' : `確定要讓${this.#names()[color]}認輸嗎？`;
+    const ok = await this.ui.confirm({ title: '認輸', message, okText: '認輸' });
+    if (!ok || this.game.phase !== 'playing') return;
+    this.#cancelAi();
+    this.game.resign(color);
+    this.#clearPreview();
+    this.#syncAll();
+    this.#save();
+    this.#showResult();
+  }
+
+  async #confirmNewGame() {
+    if (this.game.moveNumber > 0 && this.game.phase !== 'ended') {
+      const ok = await this.ui.confirm({ title: '開始新局', message: '目前的對局將會結束，確定要開始新局嗎？', okText: '開始新局' });
+      if (!ok) return;
+    }
+    this.ui.closeAllModals();
+    this.#startGame(this.mode);
+  }
+
+  #confirmScore() {
+    if (!this.#inputReady() || this.game.phase !== 'scoring') return;
+    this.game.finishScoring();
+    this.#syncAll();
+    this.#save();
+    this.#showResult();
+  }
+
+  /** 點死子模式：由電腦估計哪些棋子是死子 */
+  #autoDead() {
+    if (!this.#inputReady() || this.game.phase !== 'scoring') return;
+    this.game.setDead(estimateDead(this.game));
+    const count = this.game.dead.size;
+    this.ui.toast(count ? `已標記 ${count} 顆死子，可點擊棋串修正` : '沒有找到死子');
+    this.#syncAll();
+    this.#save();
+  }
+
+  #resumePlay() {
+    if (!this.#inputReady()) return;
+    this.game.resumePlay();
+    this.ui.toast('繼續對局');
+    this.#syncAll();
+    this.#save();
+    this.#aiTurn();
+  }
+
+  /** 終局結果：數字滾動結束後浮現勝負；有人獲勝時播放勝利音效與彩帶，輸給電腦則是較柔和的音效 */
+  async #showResult() {
+    const result = this.game.result;
+    const names = this.#names();
+    const { winner } = result;
+    const vsAi = this.mode.type === 'ai';
+    const humanLost = vsAi && winner !== EMPTY && winner !== this.mode.human;
+    let title = winner === EMPTY ? '和局' : `${names[winner]}勝`;
+    if (vsAi && winner !== EMPTY) title = humanLost ? '電腦獲勝' : '你贏了！';
+    if (result.reason === 'resign') {
+      await this.ui.showResult({
+        title,
+        subtitle: vsAi ? '你認輸了，再接再厲' : `${names[result.loser]}認輸，中盤勝`,
+        winner,
+        names,
+      });
+    } else {
+      const { score, margin } = result;
+      const tag = `${winner === BLACK ? 'B' : 'W'}+${margin}`;
+      await this.ui.showResult({
+        title,
+        subtitle: winner === EMPTY ? `雙方同為 ${score.black.total} 分`
+          : humanLost ? `${tag}・差 ${margin} 目，再接再厲` : `${tag}・以 ${margin} 目獲勝`,
+        winner,
+        names,
+        score,
+      });
+    }
+    if (humanLost) {
+      this.audio.gameOver();
+    } else if (winner !== EMPTY) {
+      this.audio.victory();
+      this.fx.confetti();
+    }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* 畫面切換                                                          */
+  /* ---------------------------------------------------------------- */
+
+  #startGame(mode) {
+    this.#cancelAi();
+    this.mode = mode;
+    this.game = new Game({ komi: this.settings.komi });
+    this.#resetFx();
+    this.audio.gameStart();
+    this.#clearPreview();
+    this.#enterGame();
+    this.#save();
+  }
+
+  /** 進入對局畫面，播放棋盤進場動畫（期間鎖定輸入） */
+  #enterGame() {
+    this.screen = 'game';
+    this.ui.hideMenu();
+    this.clockLast = performance.now();
+    this.#syncAll();
+    this.#locked(this.renderer.playIntro());
+    this.#aiTurn(); // 電腦執黑或讀取存檔時輪到電腦（會等進場動畫結束才落子）
+  }
+
+  #showMenu() {
+    this.#cancelAi();
+    this.screen = 'menu';
+    this.#clearPreview();
+    this.#save();
+    this.ui.showMenu({ canContinue: this.game.phase !== 'ended' && this.game.moveNumber > 0 });
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* 狀態同步                                                          */
+  /* ---------------------------------------------------------------- */
+
+  #syncAll() {
+    this.#syncBoard();
+    this.#syncPanel();
+  }
+
+  #syncBoard() {
+    const g = this.game;
+    const showTerritory = g.phase === 'scoring' || g.result?.reason === 'score';
+    this.renderer.update({
+      cells: g.board.cells,
+      lastMove: g.lastMove && g.lastMove.point !== PASS ? g.lastMove.point : -1,
+      atari: g.phase === 'playing' ? stonesInAtari(g.board) : new Set(),
+      dead: g.dead,
+      owner: showTerritory ? g.score().owner : null,
+    });
+  }
+
+  #syncPanel() {
+    const g = this.game;
+    const names = this.#names();
+    const last = g.lastMove;
+    this.ui.setNames(names);
+    this.ui.setTurn(g.phase === 'playing' ? g.toPlay : null);
+    this.ui.setCaptures(BLACK, g.captures[BLACK] - this.pendingCaptures[BLACK]);
+    this.ui.setCaptures(WHITE, g.captures[WHITE] - this.pendingCaptures[WHITE]);
+    this.ui.setClock(BLACK, g.times[BLACK]);
+    this.ui.setClock(WHITE, g.times[WHITE]);
+    this.ui.setStats({
+      moves: g.moveNumber,
+      komi: g.komi,
+      last: !last ? '—' : `${last.color === BLACK ? '黑' : '白'} ${last.point === PASS ? '停一手' : toCoord(last.point, g.size)}`,
+    });
+    this.ui.setStatus(this.#statusText(), this.#isAiTurn() ? g.toPlay : null);
+    this.ui.setControls({ phase: g.phase, canUndo: this.#canUndo(), canAct: this.#isHumanTurn() });
+  }
+
+  #statusText() {
+    const g = this.game;
+    const names = this.#names();
+    if (g.phase === 'scoring') {
+      const s = g.score();
+      return `點擊棋串標記死子・目前 黑 ${s.black.total}：白 ${s.white.total}`;
+    }
+    if (g.phase === 'ended') {
+      const r = g.result;
+      if (r.reason === 'resign') return `${names[r.loser]}認輸，${names[r.winner]}中盤勝`;
+      return r.winner === EMPTY ? '和局' : `${names[r.winner]}勝 ${r.margin} 目（${r.winner === BLACK ? 'B' : 'W'}+${r.margin}）`;
+    }
+    if (this.#isAiTurn()) return `${names[g.toPlay]}思考中…`;
+    const last = g.lastMove;
+    if (last && last.point === PASS) return `${names[last.color]}停一手，輪到${names[g.toPlay]}`;
+    return `輪到${names[g.toPlay]}落子`;
+  }
+
+  /** 每 250ms：累計輪到的一方的用時（暫停、選單、背景分頁時不計） */
+  #tickClock() {
+    const now = performance.now();
+    const dt = now - this.clockLast;
+    this.clockLast = now;
+    if (this.screen !== 'game' || this.game.phase !== 'playing' || this.ui.isModalOpen || document.hidden) return;
+    const color = this.game.toPlay;
+    this.game.times[color] += dt;
+    this.ui.setClock(color, this.game.times[color]);
+    this.clockTicks = (this.clockTicks + 1) % 20;
+    if (this.clockTicks === 0) this.#save();
+  }
+}
+
+new App();
+window.__go9Ready = true;
