@@ -5,6 +5,7 @@
  * 由 main.js 傳入的 onAction / onSetting 統一處理。
  */
 import { BLACK, WHITE } from './rules.js';
+import { tween, ease } from './tween.js';
 
 const $ = (selector) => document.querySelector(selector);
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -265,6 +266,21 @@ export class UI {
     $(`#caps-${COLOR_KEY[color]}`).textContent = value;
   }
 
+  /** 提子粒子抵達：更新數字並讓計數器跳動一下 */
+  bumpCaptures(color, value) {
+    const el = $(`#caps-${COLOR_KEY[color]}`);
+    el.textContent = value;
+    el.classList.remove('bump');
+    void el.offsetWidth; // 重新觸發 CSS 動畫
+    el.classList.add('bump');
+  }
+
+  /** 提子計數器在畫面上的中心點（粒子飛行的終點） */
+  captureTarget(color) {
+    const rect = $(`#caps-${COLOR_KEY[color]}`).getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  }
+
   setClock(color, ms) {
     const s = Math.floor(ms / 1000);
     $(`#clock-${COLOR_KEY[color]}`).textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
@@ -319,9 +335,13 @@ export class UI {
   /* ---------------- 終局結果 ---------------- */
 
   /**
+   * 顯示終局結果：分數以數字滾動呈現，結束後浮現勝負文字。
    * @param {{title:string, subtitle:string, winner:number, names:Object, score?:Object}} data
+   * @returns {Promise<void>} 勝負文字出現時 resolve
    */
-  showResult({ title, subtitle, winner, names, score }) {
+  async showResult({ title, subtitle, winner, names, score }) {
+    const card = $('#modal-result .result-card');
+    card.classList.remove('revealed');
     $('#result-title').textContent = title;
     $('#result-sub').textContent = subtitle;
     const table = $('#score-table');
@@ -331,15 +351,32 @@ export class UI {
       $(`#score-name-${key}`).textContent = names[color];
       table.querySelector(`[data-color="${key}"]`).classList.toggle('winner', winner === color);
     }
+    const rolls = [];
     if (score) {
-      $('#score-black-stones').textContent = score.black.stones;
-      $('#score-black-territory').textContent = score.black.territory;
-      $('#score-black-total').textContent = score.black.total;
-      $('#score-white-stones').textContent = score.white.stones;
-      $('#score-white-territory').textContent = score.white.territory;
-      $('#score-white-komi').textContent = score.white.komi;
-      $('#score-white-total').textContent = score.white.total;
+      const values = [
+        ['#score-black-stones', score.black.stones, 0],
+        ['#score-black-territory', score.black.territory, 120],
+        ['#score-black-total', score.black.total, 420],
+        ['#score-white-stones', score.white.stones, 0],
+        ['#score-white-territory', score.white.territory, 120],
+        ['#score-white-komi', score.white.komi, 240],
+        ['#score-white-total', score.white.total, 420],
+      ];
+      for (const [selector, value, delay] of values) {
+        const el = $(selector);
+        const decimals = Number.isInteger(value) ? 0 : 1;
+        el.textContent = (0).toFixed(decimals);
+        rolls.push(tween({
+          to: value,
+          delay: 250 + delay,
+          duration: selector.endsWith('total') ? 1300 : 700,
+          easing: ease.outCubic,
+          onUpdate: (v) => { el.textContent = v.toFixed(decimals); },
+        }));
+      }
     }
     this.openModal('modal-result');
+    await Promise.all(rolls);
+    card.classList.add('revealed');
   }
 }

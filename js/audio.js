@@ -322,16 +322,16 @@ export class AudioEngine {
   }
 
   /**
-   * 提子：連續、清亮的小音符，音高隨提子數遞增。
+   * 提子：連續、清亮的小音符（間隔 60ms，配合提子動畫），音高隨提子數遞增。
    * @param {number} count 提子數
-   * @param {number} interval 每個音的間隔（秒），配合提子動畫
+   * @param {number} delay 第一個音延遲的秒數
    */
-  capture(count, interval = 0.06) {
+  capture(count, delay = 0) {
     if (!this.#sfxOn) return;
-    const t = this.ctx.currentTime + 0.01;
+    const t = this.ctx.currentTime + 0.01 + delay;
     const notes = Math.min(count, 12);
     for (let i = 0; i < notes; i++) {
-      this.#bell(midiToFreq(scaleNote(5 + i)), t + i * interval, 0.22);
+      this.#bell(midiToFreq(scaleNote(5 + i)), t + i * 0.06, 0.22);
     }
   }
 

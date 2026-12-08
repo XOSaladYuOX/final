@@ -7,10 +7,12 @@
  *  - 遊戲狀態 → 棋盤繪製與面板更新
  *  - 計時、點死子、終局結果
  *  - 第一次點擊後啟動音訊，並在各種動作時播放音效
+ *  - 串接各種動畫，動畫播放期間鎖定輸入
  */
 import { Game, PASS } from './game.js';
-import { BLACK, WHITE, EMPTY, stonesInAtari, toCoord } from './rules.js';
-import { BoardRenderer } from './renderer.js';
+import { BLACK, WHITE, EMPTY, opponent, stonesInAtari, toCoord } from './rules.js';
+import { BoardRenderer, FxLayer } from './renderer.js';
+import { motion } from './tween.js';
 import { UI } from './ui.js';
 import { AudioEngine } from './audio.js';
 
@@ -25,6 +27,8 @@ const DEFAULT_SETTINGS = {
   sfxVolume: 0.8,
   bgmMuted: false,
   sfxMuted: false,
+  // 系統設定「減少動態效果」時預設關閉動畫
+  motion: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
 };
 const AUDIO_KEYS = ['bgmVolume', 'sfxVolume', 'bgmMuted', 'sfxMuted'];
 const ILLEGAL_MESSAGE = {
@@ -57,6 +61,7 @@ class App {
     this.settings = { ...DEFAULT_SETTINGS, ...readJSON(SETTINGS_KEY) };
     this.canvas = document.getElementById('board');
     this.renderer = new BoardRenderer(this.canvas);
+    this.fx = new FxLayer(document.getElementById('fx'));
     this.audio = new AudioEngine();
     this.started = false;
     this.ui = new UI({
@@ -70,7 +75,11 @@ class App {
     this.touchPreview = -1;
     this.clockLast = performance.now();
     this.clockTicks = 0;
+    this.busy = 0;                                       // 進行中的動畫數，> 0 時鎖定輸入
+    this.pendingCaptures = { [BLACK]: 0, [WHITE]: 0 };  // 還在飛向計數器的提子粒子
+    this.fxGeneration = 0;                               // 悔棋或新局後，舊的粒子回呼不再生效
 
+    this.#applyMotion();
     this.renderer.setOptions({ showCoords: this.settings.showCoords, atariWarning: this.settings.atariWarning });
     this.ui.fillSettings(this.settings);
     this.#syncAudio();
@@ -198,6 +207,12 @@ class App {
     writeJSON(SETTINGS_KEY, this.settings);
     if (key === 'showCoords' || key === 'atariWarning') this.renderer.setOptions({ [key]: value });
     if (AUDIO_KEYS.includes(key)) this.#syncAudio();
+    if (key === 'motion') this.#applyMotion();
+  }
+
+  #applyMotion() {
+    motion.enabled = this.settings.motion;
+    document.body.classList.toggle('no-motion', !this.settings.motion);
   }
 
   /** M 鍵：只要有任一項未靜音就全部靜音，否則全部取消靜音 */
@@ -229,9 +244,25 @@ class App {
     }
   }
 
-  /** 目前能否操作棋盤（在對局畫面、沒有對話框） */
+  /** 目前能否操作棋盤（在對局畫面、沒有對話框、沒有動畫正在播放） */
   #inputReady() {
-    return this.screen === 'game' && !this.ui.isModalOpen;
+    return this.screen === 'game' && !this.ui.isModalOpen && this.busy === 0;
+  }
+
+  /** 等待動畫結束，期間鎖定輸入，避免連點出錯 */
+  async #locked(promise) {
+    this.busy++;
+    try {
+      await promise;
+    } finally {
+      this.busy--;
+    }
+  }
+
+  /** 讓還在飛行中的提子粒子失效（悔棋、新局時） */
+  #resetFx() {
+    this.fxGeneration++;
+    this.pendingCaptures = { [BLACK]: 0, [WHITE]: 0 };
   }
 
   /** 輪到的是不是人類玩家 */
@@ -272,7 +303,7 @@ class App {
 
     const check = this.game.check(point);
     if (!check.ok) {
-      this.#illegal(check);
+      this.#illegal(check, point);
       return;
     }
     // 觸控：第一次點只顯示預覽，再點同一點才落子
@@ -294,19 +325,41 @@ class App {
     return { [BLACK]: '黑方', [WHITE]: '白方' };
   }
 
-  #play(point) {
+  async #play(point) {
     const result = this.game.play(point);
     if (!result.ok) return;
-    this.audio.stone();
-    if (result.captured.length) this.audio.capture(result.captured.length);
     this.#clearPreview();
+    await this.#locked(this.#animateMove(result));
     this.#afterMove();
   }
 
-  #illegal(check) {
+  /** 落子回彈與漣漪；被提的子依序消失，化成粒子飛向提子方的計數器 */
+  async #animateMove({ color, point, captured }) {
+    this.pendingCaptures[color] += captured.length;
+    this.#syncAll();
+    this.audio.stone();
+    const drop = this.renderer.placeStone(point);
+    if (captured.length) {
+      const generation = this.fxGeneration;
+      const target = this.ui.captureTarget(color);
+      this.audio.capture(captured.length, 0.14);
+      await this.renderer.captureStones(captured, opponent(color), (from) => {
+        this.fx.burst(from, target, opponent(color), () => {
+          if (generation !== this.fxGeneration) return;
+          this.pendingCaptures[color]--;
+          this.ui.bumpCaptures(color, this.game.captures[color] - this.pendingCaptures[color]);
+        });
+      });
+    }
+    await drop;
+  }
+
+  /** 非法手：該點閃紅、播放錯誤音效、提示原因 */
+  #illegal(check, point) {
     const key = check.reason === 'ko' && check.superko ? 'superko' : check.reason;
     this.ui.toast(ILLEGAL_MESSAGE[key], 'error');
     this.audio.illegal();
+    this.renderer.flashIllegal(point);
   }
 
   #humanPass() {
@@ -329,6 +382,7 @@ class App {
     this.#save();
     if (this.game.phase === 'scoring') {
       this.ui.toast('雙方連續停一手，對局結束：請點擊棋串標記死子');
+      this.#locked(this.renderer.revealTerritory());
     }
   }
 
@@ -338,6 +392,7 @@ class App {
       this.ui.toast('沒有可以悔的棋');
       return;
     }
+    this.#resetFx();
     this.#clearPreview();
     this.#syncAll();
     this.#save();
@@ -380,27 +435,32 @@ class App {
     this.#save();
   }
 
-  #showResult() {
+  /** 終局結果：數字滾動結束後浮現勝負，勝方有音效與彩帶 */
+  async #showResult() {
     const result = this.game.result;
     const names = this.#names();
-    if (result.winner !== EMPTY) this.audio.victory();
+    const { winner } = result;
     if (result.reason === 'resign') {
-      this.ui.showResult({
-        title: `${names[result.winner]}勝`,
+      await this.ui.showResult({
+        title: `${names[winner]}勝`,
         subtitle: `${names[result.loser]}認輸，中盤勝`,
-        winner: result.winner,
+        winner,
         names,
       });
-      return;
+    } else {
+      const { score, margin } = result;
+      await this.ui.showResult({
+        title: winner === EMPTY ? '和局' : `${names[winner]}勝`,
+        subtitle: winner === EMPTY ? `雙方同為 ${score.black.total} 分` : `${winner === BLACK ? 'B' : 'W'}+${margin}・以 ${margin} 目獲勝`,
+        winner,
+        names,
+        score,
+      });
     }
-    const { score, winner, margin } = result;
-    this.ui.showResult({
-      title: winner === EMPTY ? '和局' : `${names[winner]}勝`,
-      subtitle: winner === EMPTY ? `雙方同為 ${score.black.total} 分` : `${winner === BLACK ? 'B' : 'W'}+${margin}・以 ${margin} 目獲勝`,
-      winner,
-      names,
-      score,
-    });
+    if (winner !== EMPTY) {
+      this.audio.victory();
+      this.fx.confetti();
+    }
   }
 
   /* ---------------------------------------------------------------- */
@@ -410,17 +470,20 @@ class App {
   #startGame(mode) {
     this.mode = mode;
     this.game = new Game({ komi: this.settings.komi });
+    this.#resetFx();
     this.audio.gameStart();
     this.#clearPreview();
     this.#enterGame();
     this.#save();
   }
 
+  /** 進入對局畫面，播放棋盤進場動畫（期間鎖定輸入） */
   #enterGame() {
     this.screen = 'game';
     this.ui.hideMenu();
     this.clockLast = performance.now();
     this.#syncAll();
+    this.#locked(this.renderer.playIntro());
   }
 
   #showMenu() {
@@ -457,8 +520,8 @@ class App {
     const last = g.lastMove;
     this.ui.setNames(names);
     this.ui.setTurn(g.phase === 'playing' ? g.toPlay : null);
-    this.ui.setCaptures(BLACK, g.captures[BLACK]);
-    this.ui.setCaptures(WHITE, g.captures[WHITE]);
+    this.ui.setCaptures(BLACK, g.captures[BLACK] - this.pendingCaptures[BLACK]);
+    this.ui.setCaptures(WHITE, g.captures[WHITE] - this.pendingCaptures[WHITE]);
     this.ui.setClock(BLACK, g.times[BLACK]);
     this.ui.setClock(WHITE, g.times[WHITE]);
     this.ui.setStats({

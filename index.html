@@ -147,9 +147,13 @@
               <button class="icon-btn" type="button" data-action="komi-up" aria-label="增加貼目">＋</button>
             </div>
           </div>
+          <label class="setting-row switch"><span>觸控二次確認落子</span><input type="checkbox" data-setting="touchConfirm"><i aria-hidden="true"></i></label>
+        </section>
+        <section>
+          <h3>畫面</h3>
+          <label class="setting-row switch"><span>動畫效果</span><input type="checkbox" data-setting="motion"><i aria-hidden="true"></i></label>
           <label class="setting-row switch"><span>叫吃警示（只剩一氣的棋閃爍）</span><input type="checkbox" data-setting="atariWarning"><i aria-hidden="true"></i></label>
           <label class="setting-row switch"><span>顯示座標</span><input type="checkbox" data-setting="showCoords"><i aria-hidden="true"></i></label>
-          <label class="setting-row switch"><span>觸控二次確認落子</span><input type="checkbox" data-setting="touchConfirm"><i aria-hidden="true"></i></label>
         </section>
         <section>
           <h3>聲音</h3>
@@ -291,6 +295,7 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <canvas id="fx" aria-hidden="true"></canvas>
 
   <noscript><div class="load-error">這個遊戲需要啟用 JavaScript 才能執行。</div></noscript>
   <div class="load-error" id="load-error" hidden>

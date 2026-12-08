@@ -1,11 +1,14 @@
 /**
- * renderer.js — 以 Canvas 2D 繪製棋盤與棋子
+ * renderer.js — 以 Canvas 2D 繪製棋盤、棋子與所有下棋動畫
  *
  * - 依 devicePixelRatio 調整畫布實際像素，確保高解析度螢幕上線條清晰
- * - 棋墩（木紋、厚度、陰影、網格、星位、座標）先畫到離屏畫布快取，每幀只需貼圖
- * - 黑子、白子（蛤碁石紋理）與陰影預先繪製成貼圖，落子時直接貼上
+ * - 棋墩（木紋、厚度、陰影）、網格、座標先畫到離屏畫布快取，每幀只需貼圖
+ * - 黑子、白子（蛤碁石紋理）與陰影預先繪製成貼圖
+ * - 動畫（落子回彈與漣漪、提子飄散、非法手閃紅、開局、地盤浮現）以 tween.js 驅動
+ * - FxLayer：全螢幕的粒子圖層（提子粒子飛向計數器、勝利彩帶）
  */
 import { BLACK, WHITE, EMPTY, COLUMN_LABELS } from './rules.js';
+import { tween, ease, motion } from './tween.js';
 
 const TAU = Math.PI * 2;
 
@@ -45,13 +48,19 @@ function snap(v, lineWidth) {
   return lineWidth % 2 ? Math.floor(v) + 0.5 : Math.round(v);
 }
 
-/** 九路盤星位（三三與天元）；其他路數依常見位置計算 */
+/** 星位（九路盤為四個三三與天元） */
 function starPoints(size) {
   if (size < 9) return [];
   const edge = size >= 13 ? 3 : 2;
   const far = size - 1 - edge;
   const mid = (size - 1) / 2;
   return [[edge, edge], [far, edge], [mid, mid], [edge, far], [far, far]];
+}
+
+/** 從陣列中移除某個元素 */
+function removeItem(list, item) {
+  const i = list.indexOf(item);
+  if (i >= 0) list.splice(i, 1);
 }
 
 export class BoardRenderer {
@@ -71,7 +80,14 @@ export class BoardRenderer {
     this.hover = null;           // 游標預覽 { point, color, legal }
     this.options = { showCoords: true, atariWarning: true };
     this.layout = null;
-    this.staticLayer = makeCanvas(1);
+
+    // 動畫狀態
+    this.stoneFx = new Map();    // 正在落下的棋子：point → { scale, alpha, lift }
+    this.ghosts = [];            // 被提走、正在消失的棋子
+    this.ripples = [];           // 落子漣漪
+    this.flashes = [];           // 非法手閃紅
+    this.territoryScale = null;  // 地盤小方塊浮現的縮放
+    this.intro = null;           // 開局動畫進度
 
     new ResizeObserver(() => this.resize()).observe(canvas);
     window.addEventListener('resize', () => this.resize());
@@ -161,16 +177,130 @@ export class BoardRenderer {
   }
 
   /* ---------------------------------------------------------------- */
-  /* 靜態圖層：棋墩                                                    */
+  /* 動畫                                                              */
+  /* ---------------------------------------------------------------- */
+
+  /** 開局：棋墩浮現 → 網格線依序由中央向兩端畫出 → 星位彈出、座標與棋子淡入 */
+  playIntro() {
+    const n = this.size;
+    const st = { slab: 0, lines: new Float32Array(n * 2), stars: 0, coords: 0, stones: 0 };
+    this.intro = st;
+    const jobs = [tween({ duration: 520, onUpdate: (v) => { st.slab = v; } })];
+    for (let i = 0; i < n; i++) {
+      for (const k of [i * 2, i * 2 + 1]) {
+        jobs.push(tween({ delay: 220 + i * 45, duration: 420, easing: ease.inOutCubic, onUpdate: (v) => { st.lines[k] = v; } }));
+      }
+    }
+    const after = 220 + n * 45 + 120;
+    jobs.push(tween({ delay: after, duration: 420, easing: ease.outBack, onUpdate: (v) => { st.stars = v; } }));
+    jobs.push(tween({ delay: after, duration: 480, onUpdate: (v) => { st.coords = v; } }));
+    jobs.push(tween({ delay: after + 80, duration: 420, onUpdate: (v) => { st.stones = v; } }));
+    return Promise.all(jobs).then(() => {
+      if (this.intro === st) this.intro = null;
+    });
+  }
+
+  /** 落子：從稍大、半透明的狀態落下，ease-out-back 回彈，並泛起一圈漣漪 */
+  placeStone(point) {
+    const fx = { scale: 1.3, alpha: 0.35, lift: 1 };
+    this.stoneFx.set(point, fx);
+    const ripple = { point, p: -1 };
+    this.ripples.push(ripple);
+    tween({ delay: 120, duration: 700, onUpdate: (v) => { ripple.p = v; } }).then(() => removeItem(this.ripples, ripple));
+    tween({ duration: 180, onUpdate: (v) => { fx.alpha = 0.35 + 0.65 * v; } });
+    return tween({
+      duration: 340,
+      easing: ease.outBack,
+      onUpdate: (v) => {
+        fx.scale = 1.3 - 0.3 * v;
+        fx.lift = Math.max(0, 1 - v);
+      },
+    }).then(() => {
+      if (this.stoneFx.get(point) === fx) this.stoneFx.delete(point);
+    });
+  }
+
+  /**
+   * 提子：被提的子依序（間隔 60ms）縮小、淡出、往上飄。
+   * 每顆子消失時以它最後的畫面位置呼叫 onEach（用來產生飛向計數器的粒子）。
+   */
+  captureStones(points, color, onEach) {
+    const r = this.layout.r;
+    return Promise.all(points.map((point, i) => {
+      const ghost = { point, color, scale: 1, alpha: 1, dy: 0 };
+      this.ghosts.push(ghost);
+      return tween({
+        delay: 140 + i * 60,
+        duration: 420,
+        easing: ease.outQuad,
+        onUpdate: (v) => {
+          ghost.scale = 1 - 0.4 * v;
+          ghost.alpha = 1 - v;
+          ghost.dy = -v * r * 1.1;
+        },
+      }).then(() => {
+        removeItem(this.ghosts, ghost);
+        const pos = this.pointToClient(point);
+        onEach({ x: pos.x, y: pos.y - pos.r * 1.1 });
+      });
+    }));
+  }
+
+  /** 非法手：該點閃紅三下（關閉動畫時改為短暫顯示靜態紅圈） */
+  flashIllegal(point) {
+    const flash = { point, p: 1 / 6 };
+    this.flashes.push(flash);
+    if (!motion.enabled) {
+      setTimeout(() => removeItem(this.flashes, flash), 600);
+      return;
+    }
+    tween({ duration: 650, easing: ease.linear, onUpdate: (v) => { flash.p = v; } }).then(() => removeItem(this.flashes, flash));
+  }
+
+  /** 終局：地盤以小方塊從棋盤中央向外逐格浮現 */
+  revealTerritory() {
+    const n = this.size;
+    const center = (n - 1) / 2;
+    const scale = new Float32Array(n * n).fill(1);
+    const jobs = [];
+    for (let p = 0; p < n * n; p++) {
+      if (!this.owner || this.owner[p] === EMPTY) continue;
+      if (this.cells[p] !== EMPTY && !this.dead.has(p)) continue;
+      scale[p] = 0;
+      const dist = Math.hypot((p % n) - center, Math.floor(p / n) - center);
+      jobs.push(tween({ delay: dist * 110, duration: 420, easing: ease.outBack, onUpdate: (v) => { scale[p] = v; } }));
+    }
+    this.territoryScale = scale;
+    return Promise.all(jobs).then(() => {
+      if (this.territoryScale === scale) this.territoryScale = null;
+    });
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* 靜態圖層：棋墩、網格、星位、座標                                  */
   /* ---------------------------------------------------------------- */
 
   #buildStatic() {
     const L = this.layout;
+    this.slabLayer = makeCanvas(L.px);
+    this.#drawSlab(this.slabLayer.getContext('2d'));
+    this.coordsLayer = makeCanvas(L.px);
+    if (this.options.showCoords) this.#drawCoords(this.coordsLayer.getContext('2d'));
+
     const c = makeCanvas(L.px);
     const g = c.getContext('2d');
+    g.drawImage(this.slabLayer, 0, 0);
+    this.#drawLines(g, null);
+    this.#drawStars(g, 1);
+    g.drawImage(this.coordsLayer, 0, 0);
+    this.staticLayer = c;
+  }
+
+  /** 棋墩：投影、前緣厚度、木紋正面、倒角 */
+  #drawSlab(g) {
+    const L = this.layout;
     const radius = L.face * 0.012;
 
-    // 1. 棋墩投影
     g.save();
     g.shadowColor = 'rgba(0, 0, 0, 0.6)';
     g.shadowBlur = L.px * 0.045;
@@ -180,7 +310,6 @@ export class BoardRenderer {
     g.fill();
     g.restore();
 
-    // 2. 棋墩前緣（厚度）
     const side = g.createLinearGradient(0, L.y0 + L.face - radius, 0, L.y0 + L.face + L.thick);
     side.addColorStop(0, '#b98443');
     side.addColorStop(0.35, '#96652c');
@@ -189,14 +318,12 @@ export class BoardRenderer {
     roundRectPath(g, L.x0, L.y0, L.face, L.face + L.thick, radius);
     g.fill();
 
-    // 3. 正面木紋
     g.save();
     roundRectPath(g, L.x0, L.y0, L.face, L.face, radius);
     g.clip();
     this.#drawWood(g, L.x0, L.y0, L.face);
     g.restore();
 
-    // 4. 盤緣倒角的亮線與暗線
     g.lineWidth = Math.max(1, L.dpr);
     g.strokeStyle = 'rgba(255, 238, 205, 0.45)';
     g.beginPath();
@@ -208,10 +335,6 @@ export class BoardRenderer {
     g.moveTo(L.x0, L.y0 + L.face);
     g.lineTo(L.x0 + L.face, L.y0 + L.face);
     g.stroke();
-
-    // 5. 網格、星位、座標
-    this.#drawGrid(g);
-    this.staticLayer = c;
   }
 
   /** 以程式繪製榧木紋理：底色漸層 + 色帶 + 略帶波動的縱向細紋（柾目）+ 光影 */
@@ -286,36 +409,57 @@ export class BoardRenderer {
     g.fillRect(x, y, s, s);
   }
 
-  /** 網格線、星位與座標 */
-  #drawGrid(g) {
+  /**
+   * 網格線；progress 為每條線的完成度（開局動畫用，線由中央向兩端延伸），null 表示全部畫完。
+   * 第 i 條橫線的進度在 progress[2i]，第 i 條直線在 progress[2i + 1]。
+   */
+  #drawLines(g, progress) {
     const L = this.layout;
     const n = this.size;
-    const first = 0;
     const last = n - 1;
-
     g.strokeStyle = 'rgba(38, 22, 8, 0.82)';
     g.lineCap = 'butt';
     for (let i = 0; i < n; i++) {
-      // 外框線較粗
-      const edge = i === first || i === last;
+      const edge = i === 0 || i === last;          // 外框線較粗
       g.lineWidth = edge ? L.lineWidth * 2 : L.lineWidth;
       const half = edge ? L.lineWidth : 0;
+      const x1 = L.xs[0] - half;
+      const x2 = L.xs[last] + half;
+      const y1 = L.ys[0] - half;
+      const y2 = L.ys[last] + half;
+      const mx = (x1 + x2) / 2;
+      const my = (y1 + y2) / 2;
+      const ph = progress ? progress[i * 2] : 1;
+      const pv = progress ? progress[i * 2 + 1] : 1;
       g.beginPath();
-      g.moveTo(L.xs[first] - half, L.ys[i]);
-      g.lineTo(L.xs[last] + half, L.ys[i]);
-      g.moveTo(L.xs[i], L.ys[first] - half);
-      g.lineTo(L.xs[i], L.ys[last] + half);
+      if (ph > 0) {
+        g.moveTo(mx - (mx - x1) * ph, L.ys[i]);
+        g.lineTo(mx + (x2 - mx) * ph, L.ys[i]);
+      }
+      if (pv > 0) {
+        g.moveTo(L.xs[i], my - (my - y1) * pv);
+        g.lineTo(L.xs[i], my + (y2 - my) * pv);
+      }
       g.stroke();
     }
+  }
 
+  /** 星位（scale 供開局動畫彈出使用） */
+  #drawStars(g, scale) {
+    const L = this.layout;
+    if (scale <= 0) return;
     g.fillStyle = 'rgba(38, 22, 8, 0.9)';
-    for (const [sx, sy] of starPoints(n)) {
+    for (const [sx, sy] of starPoints(this.size)) {
       g.beginPath();
-      g.arc(L.xs[sx], L.ys[sy], Math.max(2, L.cell * 0.085), 0, TAU);
+      g.arc(L.xs[sx], L.ys[sy], Math.max(2, L.cell * 0.085) * scale, 0, TAU);
       g.fill();
     }
+  }
 
-    if (!this.options.showCoords) return;
+  /** 座標：上下為 A–J（跳過 I），左右為 1–9 */
+  #drawCoords(g) {
+    const L = this.layout;
+    const n = this.size;
     g.fillStyle = 'rgba(70, 40, 12, 0.72)';
     g.font = `600 ${Math.round(L.cell * 0.25)}px "Noto Sans TC", "Microsoft JhengHei", sans-serif`;
     g.textAlign = 'center';
@@ -460,14 +604,19 @@ export class BoardRenderer {
     return list[(point * 7 + 3) % list.length];
   }
 
-  /** 在 (x, y) 畫一顆棋子（含投影），可指定縮放與透明度 */
-  #drawStone(g, color, point, x, y, scale = 1, alpha = 1) {
+  /**
+   * 在 (x, y) 畫一顆棋子與投影。
+   * lift 表示離盤面的高度（0–1）：越高投影越遠、越淡。
+   */
+  #drawStone(g, color, point, x, y, scale = 1, alpha = 1, lift = 0) {
     const r = this.layout.r;
     const shadow = this.sprites.shadow;
     const sprite = this.#sprite(color, point);
+    const offset = 1 + lift * 2.2;
+    const sw = shadow.width * scale * (1 + lift * 0.25);
+    g.globalAlpha = alpha * (1 - lift * 0.5);
+    g.drawImage(shadow, x - sw / 2 + r * 0.1 * offset, y - sw / 2 + r * 0.16 * offset, sw, sw);
     g.globalAlpha = alpha;
-    const sw = shadow.width * scale;
-    g.drawImage(shadow, x - sw / 2 + r * 0.1, y - sw / 2 + r * 0.16, sw, sw);
     const s = sprite.width * scale;
     g.drawImage(sprite, x - s / 2, y - s / 2, s, s);
     g.globalAlpha = 1;
@@ -477,7 +626,28 @@ export class BoardRenderer {
     const g = this.ctx;
     const L = this.layout;
     g.clearRect(0, 0, L.px, L.px);
-    g.drawImage(this.staticLayer, 0, 0);
+
+    const intro = this.intro;
+    if (intro) {
+      // 開局動畫：整塊棋盤由略小、略低處浮現
+      const s = 0.96 + 0.04 * intro.slab;
+      const c = L.px / 2;
+      g.save();
+      g.translate(c, c + (1 - intro.slab) * L.px * 0.02);
+      g.scale(s, s);
+      g.translate(-c, -c);
+      g.globalAlpha = intro.slab;
+      g.drawImage(this.slabLayer, 0, 0);
+      g.globalAlpha = 1;
+      this.#drawLines(g, intro.lines);
+      this.#drawStars(g, intro.stars);
+      g.globalAlpha = intro.coords;
+      g.drawImage(this.coordsLayer, 0, 0);
+      g.globalAlpha = 1;
+    } else {
+      g.drawImage(this.staticLayer, 0, 0);
+    }
+    const stonesAlpha = intro ? intro.stones : 1;
 
     // 地盤（空點上的小方塊）
     if (this.owner) {
@@ -486,25 +656,41 @@ export class BoardRenderer {
       }
     }
 
-    // 棋子
+    // 棋子（含落下中的動畫），死子半透明並在上方畫地盤標記
     for (let p = 0; p < this.cells.length; p++) {
       const color = this.cells[p];
       if (color === EMPTY) continue;
       const [x, y] = this.#center(p);
+      const fx = this.stoneFx.get(p);
       const isDead = this.dead.has(p);
-      this.#drawStone(g, color, p, x, y, 1, isDead ? 0.45 : 1);
+      const alpha = (isDead ? 0.45 : 1) * stonesAlpha * (fx ? fx.alpha : 1);
+      this.#drawStone(g, color, p, x, y, fx ? fx.scale : 1, alpha, fx ? fx.lift : 0);
       if (isDead && this.owner && this.owner[p] !== EMPTY) this.#drawTerritory(g, p, this.owner[p]);
     }
 
+    // 被提走、正在消失的棋子
+    for (const ghost of this.ghosts) {
+      const [x, y] = this.#center(ghost.point);
+      this.#drawStone(g, ghost.color, ghost.point, x, y + ghost.dy, ghost.scale, ghost.alpha);
+    }
+
+    if (intro) {
+      g.restore();
+      return;
+    }
     if (this.options.atariWarning) this.#drawAtari(g, t);
     if (this.lastMove >= 0 && this.cells[this.lastMove] !== EMPTY) this.#drawLastMove(g, t);
     if (this.hover) this.#drawHover(g);
+    for (const ripple of this.ripples) if (ripple.p >= 0) this.#drawRipple(g, ripple);
+    for (const flash of this.flashes) this.#drawFlash(g, flash);
   }
 
-  /** 地盤標記：圓角小方塊 */
+  /** 地盤標記：圓角小方塊（浮現動畫時依 territoryScale 縮放） */
   #drawTerritory(g, point, owner) {
+    const scale = this.territoryScale ? this.territoryScale[point] : 1;
+    if (scale <= 0) return;
     const [x, y] = this.#center(point);
-    const s = this.layout.cell * 0.3;
+    const s = this.layout.cell * 0.3 * scale;
     g.fillStyle = owner === BLACK ? 'rgba(18, 18, 20, 0.78)' : 'rgba(252, 249, 240, 0.9)';
     g.strokeStyle = owner === BLACK ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.18)';
     g.lineWidth = Math.max(1, this.layout.dpr * 0.75);
@@ -517,7 +703,7 @@ export class BoardRenderer {
   #drawAtari(g, t) {
     if (!this.atari.size) return;
     const r = this.layout.r;
-    const pulse = 0.5 + 0.5 * Math.sin(t * 5);
+    const pulse = motion.enabled ? 0.5 + 0.5 * Math.sin(t * 5) : 0.6;
     for (const p of this.atari) {
       if (this.cells[p] === EMPTY || this.dead.has(p)) continue;
       const [x, y] = this.#center(p);
@@ -539,18 +725,20 @@ export class BoardRenderer {
     const p = this.lastMove;
     const [x, y] = this.#center(p);
     const r = this.layout.r;
-    const onBlack = this.cells[p] === BLACK;
-    g.strokeStyle = onBlack ? 'rgba(255, 255, 255, 0.85)' : 'rgba(20, 20, 20, 0.7)';
+    const fx = this.stoneFx.get(p);
+    const scale = fx ? fx.scale : 1;
+    g.strokeStyle = this.cells[p] === BLACK ? 'rgba(255, 255, 255, 0.85)' : 'rgba(20, 20, 20, 0.7)';
     g.lineWidth = r * 0.1;
     g.beginPath();
-    g.arc(x, y, r * 0.38, 0, TAU);
+    g.arc(x, y, r * 0.38 * scale, 0, TAU);
     g.stroke();
+    if (!motion.enabled) return;
 
     const phase = (t * 0.8) % 1;
     g.strokeStyle = `rgba(255, 204, 120, ${0.55 * (1 - phase)})`;
     g.lineWidth = r * 0.08 * (1 - phase) + 1;
     g.beginPath();
-    g.arc(x, y, r * (1.02 + phase * 0.35), 0, TAU);
+    g.arc(x, y, r * (1.02 + phase * 0.35) * scale, 0, TAU);
     g.stroke();
   }
 
@@ -574,4 +762,182 @@ export class BoardRenderer {
     g.lineTo(x - k, y + k);
     g.stroke();
   }
+
+  /** 落子漣漪：向外擴散並淡出的光圈 */
+  #drawRipple(g, { point, p }) {
+    const [x, y] = this.#center(point);
+    const r = this.layout.r;
+    g.strokeStyle = `rgba(255, 238, 200, ${0.5 * (1 - p)})`;
+    g.lineWidth = r * 0.14 * (1 - p) + 1;
+    g.beginPath();
+    g.arc(x, y, r * (1 + p * 1.5), 0, TAU);
+    g.stroke();
+  }
+
+  /** 非法手：紅色圓形閃爍三下 */
+  #drawFlash(g, { point, p }) {
+    const [x, y] = this.#center(point);
+    const r = this.layout.r;
+    const a = Math.abs(Math.sin(p * Math.PI * 3)) * (1 - p * 0.4);
+    g.fillStyle = `rgba(235, 52, 40, ${0.45 * a})`;
+    g.strokeStyle = `rgba(255, 90, 70, ${0.9 * a})`;
+    g.lineWidth = r * 0.1;
+    g.beginPath();
+    g.arc(x, y, r * 0.92, 0, TAU);
+    g.fill();
+    g.stroke();
+  }
+}
+
+/* ==================================================================== */
+/* 全螢幕粒子圖層                                                        */
+/* ==================================================================== */
+
+const CONFETTI_COLORS = ['#e6c07b', '#f6ead2', '#d9534f', '#5fb7a8', '#7d9be0', '#f0a35e'];
+
+export class FxLayer {
+  /** @param {HTMLCanvasElement} canvas 固定鋪滿視窗、不接收滑鼠事件的畫布 */
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.particles = [];
+    this.confettiPieces = [];
+    this.running = false;
+    this.last = 0;
+    window.addEventListener('resize', () => this.#resize());
+    this.#resize();
+  }
+
+  #resize() {
+    this.dpr = window.devicePixelRatio || 1;
+    this.canvas.width = Math.round(window.innerWidth * this.dpr);
+    this.canvas.height = Math.round(window.innerHeight * this.dpr);
+  }
+
+  /**
+   * 提子粒子：從 from 沿弧線飛向 to（皆為視窗座標），第一顆抵達時呼叫 onArrive。
+   * @param {number} color 被提棋子的顏色，決定粒子色調
+   */
+  burst(from, to, color, onArrive) {
+    if (!motion.enabled) {
+      onArrive();
+      return;
+    }
+    const now = performance.now();
+    const tint = color === WHITE ? '255, 238, 205' : '150, 172, 220';
+    for (let i = 0; i < 14; i++) {
+      const angle = Math.random() * TAU;
+      this.particles.push({
+        x0: from.x + Math.cos(angle) * 8,
+        y0: from.y + Math.sin(angle) * 8,
+        cx: (from.x + to.x) / 2 + Math.cos(angle) * 90,
+        cy: Math.min(from.y, to.y) - 60 - Math.random() * 140,
+        x1: to.x + (Math.random() - 0.5) * 12,
+        y1: to.y + (Math.random() - 0.5) * 12,
+        start: now + i * 16,
+        duration: i === 0 ? 620 : 640 + Math.random() * 260,
+        size: 1.6 + Math.random() * 2.4,
+        tint,
+        onArrive: i === 0 ? onArrive : null,
+      });
+    }
+    this.#run();
+  }
+
+  /** 勝利彩帶：從畫面左右兩側噴出，受重力飄落 */
+  confetti() {
+    if (!motion.enabled) return;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const now = performance.now();
+    for (let i = 0; i < 180; i++) {
+      const fromLeft = i % 2 === 0;
+      this.confettiPieces.push({
+        x: fromLeft ? -10 : w + 10,
+        y: h * (0.55 + Math.random() * 0.3),
+        vx: (fromLeft ? 1 : -1) * (300 + Math.random() * 560),
+        vy: -(620 + Math.random() * 640),
+        w: 6 + Math.random() * 6,
+        h: 10 + Math.random() * 8,
+        rot: Math.random() * TAU,
+        vr: (Math.random() - 0.5) * 12,
+        flip: Math.random() * TAU,
+        vflip: 5 + Math.random() * 8,
+        color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+        born: now + Math.random() * 350,
+        life: 3600 + Math.random() * 1400,
+      });
+    }
+    this.#run();
+  }
+
+  #run() {
+    if (this.running) return;
+    this.running = true;
+    this.last = performance.now();
+    requestAnimationFrame(this.#frame);
+  }
+
+  #frame = (now) => {
+    const dt = Math.min(0.05, (now - this.last) / 1000);
+    this.last = now;
+    const g = this.ctx;
+    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    g.clearRect(0, 0, window.innerWidth, window.innerHeight);
+
+    // 提子粒子：二次貝茲曲線路徑，加法混色產生光暈
+    g.globalCompositeOperation = 'lighter';
+    this.particles = this.particles.filter((pt) => {
+      const t = (now - pt.start) / pt.duration;
+      if (t < 0) return true;
+      if (t >= 1) {
+        pt.onArrive?.();
+        return false;
+      }
+      const e = ease.inOutCubic(t);
+      const u = 1 - e;
+      const x = u * u * pt.x0 + 2 * u * e * pt.cx + e * e * pt.x1;
+      const y = u * u * pt.y0 + 2 * u * e * pt.cy + e * e * pt.y1;
+      const a = Math.min(1, (1 - t) * 5);
+      g.fillStyle = `rgba(${pt.tint}, ${0.18 * a})`;
+      g.beginPath();
+      g.arc(x, y, pt.size * 3, 0, TAU);
+      g.fill();
+      g.fillStyle = `rgba(${pt.tint}, ${0.95 * a})`;
+      g.beginPath();
+      g.arc(x, y, pt.size, 0, TAU);
+      g.fill();
+      return true;
+    });
+    g.globalCompositeOperation = 'source-over';
+
+    // 彩帶：重力、空氣阻力、左右飄動與翻面
+    this.confettiPieces = this.confettiPieces.filter((c) => {
+      const age = now - c.born;
+      if (age < 0) return true;
+      if (age > c.life) return false;
+      c.vy = Math.min(c.vy + 1300 * dt, 240);
+      c.vx *= 1 - 1.4 * dt;
+      c.flip += c.vflip * dt;
+      c.rot += c.vr * dt;
+      c.x += (c.vx + Math.sin(c.flip) * 40) * dt;
+      c.y += c.vy * dt;
+      g.save();
+      g.globalAlpha = Math.min(1, (c.life - age) / 600);
+      g.translate(c.x, c.y);
+      g.rotate(c.rot);
+      g.scale(1, Math.cos(c.flip));
+      g.fillStyle = c.color;
+      g.fillRect(-c.w / 2, -c.h / 2, c.w, c.h);
+      g.restore();
+      return true;
+    });
+
+    if (this.particles.length || this.confettiPieces.length) {
+      requestAnimationFrame(this.#frame);
+    } else {
+      this.running = false;
+      g.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    }
+  };
 }
