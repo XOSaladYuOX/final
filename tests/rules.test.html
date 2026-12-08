@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>1142927-FinalTerm 九路圍棋｜規則測試</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0; padding: 32px clamp(16px, 4vw, 48px);
+      font-family: "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif;
+      background: #0d0f14; color: #ece6da; line-height: 1.6;
+    }
+    h1 { font-family: "Noto Serif TC", "Songti TC", "PMingLiU", serif; font-weight: 600; margin: 0 0 4px; }
+    .sub { color: #9f998e; margin: 0 0 24px; }
+    #summary {
+      display: inline-block; padding: 10px 18px; border-radius: 12px; font-weight: 700;
+      background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); margin-bottom: 20px;
+    }
+    #summary.ok { background: rgba(80,200,120,.15); border-color: rgba(80,200,120,.5); color: #8ef0b0; }
+    #summary.bad { background: rgba(255,90,80,.15); border-color: rgba(255,90,80,.5); color: #ff9a90; }
+    h2 { font-size: 1rem; color: #e6c07b; margin: 24px 0 8px; letter-spacing: .05em; }
+    ul { list-style: none; padding: 0; margin: 0; }
+    li { padding: 6px 12px; border-radius: 8px; margin: 3px 0; background: rgba(255,255,255,.03); }
+    li.pass::before { content: "✔ "; color: #6fe39a; }
+    li.fail { background: rgba(255,90,80,.1); }
+    li.fail::before { content: "✘ "; color: #ff7468; }
+    li .err { display: block; color: #ff9a90; font-size: .85rem; font-family: ui-monospace, Consolas, monospace; }
+    li .ms { color: #77716a; font-size: .8rem; margin-left: 8px; }
+    a { color: #e6c07b; }
+  </style>
+</head>
+<body>
+  <h1>1142927-FinalTerm 九路圍棋 — 規則測試</h1>
+  <p class="sub">開啟本頁會自動執行 <code>js/rules.js</code> 與 <code>js/game.js</code> 的測試。<a href="../index.html">← 回到遊戲</a></p>
+  <div id="summary">測試執行中…</div>
+  <div id="results"></div>
+
+  <script type="module">
+    import { Board, BLACK, WHITE, EMPTY, tryMove, scoreArea, fromCoord, toCoord } from '../js/rules.js';
+    import { Game, PASS } from '../js/game.js';
+
+    /* ---------------- 迷你測試框架 ---------------- */
+    const groups = [];
+    function describe(name) { groups.push({ name, tests: [] }); }
+    function test(name, fn) { groups[groups.length - 1].tests.push({ name, fn }); }
+    function assert(cond, msg = '斷言失敗') { if (!cond) throw new Error(msg); }
+    function eq(actual, expected, msg = '') {
+      if (actual !== expected) throw new Error(`${msg} 預期 ${JSON.stringify(expected)}，實際 ${JSON.stringify(actual)}`);
+    }
+
+    /* ---------------- 輔助函式 ---------------- */
+    const SIZE = 9;
+    const P = (coord) => fromCoord(coord, SIZE);
+    const sorted = (arr) => [...arr].sort((a, b) => a - b);
+    /** 依序下出以空白分隔的著手，例如 "E5 C3 pass" */
+    function playSeq(game, seq) {
+      for (const c of seq.trim().split(/\s+/)) {
+        const r = c === 'pass' ? game.pass() : game.play(P(c));
+        if (!r.ok) throw new Error(`著手 ${c} 失敗：${r.reason}`);
+      }
+    }
+    /** 9 路盤：只列出有棋子的列，其他自動補空列；key 為路數 (1–9) */
+    function board9(rowsByNumber) {
+      const rows = [];
+      for (let n = 9; n >= 1; n--) rows.push(rowsByNumber[n] ?? '.........');
+      return Board.fromRows(rows);
+    }
+
+    /* ================================================================ */
+    describe('座標轉換');
+    test('E5 ↔ index，且跳過字母 I', () => {
+      eq(P('E5'), 40, 'E5');
+      eq(P('A9'), 0, 'A9');
+      eq(P('J1'), 80, 'J1');
+      eq(toCoord(80, 9), 'J1', 'index 80');
+      eq(P('I5'), -1, 'I 不應存在');
+    });
+
+    /* ================================================================ */
+    describe('提子');
+    test('中央提子', () => {
+      const b = board9({ 6: '....X....', 5: '...XO....', 4: '....X....' });
+      const r = tryMove(b, P('F5'), BLACK);
+      assert(r.ok, '應為合法手');
+      eq(r.captured.join(), String(P('E5')), '被提的子');
+      eq(r.board.cells[P('E5')], EMPTY, 'E5 應變為空點');
+      eq(b.cells[P('E5')], WHITE, 'tryMove 不應修改原盤面');
+    });
+    test('邊上提子', () => {
+      const b = board9({ 1: '...XOX...' });
+      const r = tryMove(b, P('E2'), BLACK);
+      assert(r.ok, '應為合法手');
+      eq(r.captured.join(), String(P('E1')));
+    });
+    test('角上提子', () => {
+      const b = board9({ 1: 'OX.......' });
+      const r = tryMove(b, P('A2'), BLACK);
+      assert(r.ok, '應為合法手');
+      eq(r.captured.join(), String(P('A1')));
+    });
+    test('提取五子大棋串', () => {
+      const b = board9({ 6: '..XXXXX..', 5: '.XOOOOO..', 4: '..XXXXX..' });
+      const r = tryMove(b, P('H5'), BLACK);
+      assert(r.ok, '應為合法手');
+      eq(r.captured.length, 5, '提子數');
+      for (const c of ['C5', 'D5', 'E5', 'F5', 'G5']) eq(r.board.cells[P(c)], EMPTY, `${c} 應被提走`);
+    });
+    test('一手同時提掉兩塊棋', () => {
+      const b = board9({ 2: 'X.X......', 1: 'O.OX.....' });
+      const r = tryMove(b, P('B1'), BLACK);
+      assert(r.ok, '應為合法手');
+      eq(sorted(r.captured).join(), sorted([P('A1'), P('C1')]).join());
+    });
+    test('對局中提子數正確累計', () => {
+      const g = new Game();
+      playSeq(g, 'E6 E5 D5 A1 E4 A2 F5');
+      eq(g.captures[BLACK], 1, '黑方提子數');
+      eq(g.captures[WHITE], 0, '白方提子數');
+      eq(g.board.cells[P('E5')], EMPTY);
+    });
+
+    /* ================================================================ */
+    describe('禁止自殺');
+    test('單子自殺為非法手', () => {
+      const b = board9({ 6: '....X....', 5: '...X.X...', 4: '....X....' });
+      const r = tryMove(b, P('E5'), WHITE);
+      assert(!r.ok, '應為非法手');
+      eq(r.reason, 'suicide');
+      eq(b.cells[P('E5')], EMPTY, '盤面不應改變');
+    });
+    test('多子自殺為非法手', () => {
+      const b = board9({ 3: 'X........', 2: 'OX.......', 1: '.X.......' });
+      const r = tryMove(b, P('A1'), WHITE);
+      assert(!r.ok, '應為非法手');
+      eq(r.reason, 'suicide');
+    });
+    test('看似自殺、但能提子 → 合法', () => {
+      const b = board9({ 7: '....O....', 6: '...OXO...', 5: '...X.X...', 4: '....X....' });
+      const r = tryMove(b, P('E5'), WHITE);
+      assert(r.ok, '提到黑子後就有氣，應為合法');
+      eq(r.captured.join(), String(P('E6')));
+      eq(r.board.cells[P('E5')], WHITE);
+    });
+    test('同樣形狀但提不到子 → 自殺', () => {
+      const b = board9({ 6: '...OXO...', 5: '...X.X...', 4: '....X....' });
+      eq(tryMove(b, P('E5'), WHITE).reason, 'suicide');
+    });
+    test('落在已有棋子的位置 → 非法', () => {
+      const g = new Game();
+      playSeq(g, 'E5');
+      const r = g.play(P('E5'));
+      assert(!r.ok);
+      eq(r.reason, 'occupied');
+    });
+
+    /* ================================================================ */
+    describe('劫');
+    // 黑 E6 D5 E4 F5、白 F6 E5 G5 F4 形成劫，黑 F5 提掉 E5
+    const KO_SETUP = 'E6 F6 D5 E5 E4 G5 J1 F4';
+    test('提劫後，對方不能立即回提', () => {
+      const g = new Game();
+      playSeq(g, KO_SETUP + ' F5');
+      eq(g.captures[BLACK], 1, '黑方提劫');
+      const r = g.play(P('E5'));
+      assert(!r.ok, '立即回提應為非法');
+      eq(r.reason, 'ko');
+      eq(r.superko, false, '應判定為一般的劫（立即回提）');
+      eq(g.toPlay, WHITE, '非法手不應換手');
+    });
+    test('隔一手（找劫材）後可以回提', () => {
+      const g = new Game();
+      playSeq(g, KO_SETUP + ' F5 A1 J9');
+      const r = g.play(P('E5'));
+      assert(r.ok, '隔一手後應可回提');
+      eq(r.captured.join(), String(P('F5')));
+      eq(g.captures[WHITE], 1, '白方提子數');
+      // 此時換黑方不能立即回提
+      eq(g.check(P('F5')).reason, 'ko', '黑方立即回提也應被禁止');
+    });
+
+    /* ================================================================ */
+    describe('停一手與終局');
+    test('雙方連續停一手 → 對局結束進入點死子', () => {
+      const g = new Game();
+      g.pass();
+      eq(g.phase, 'playing', '只停一手不應結束');
+      const r = g.pass();
+      assert(r.ended, 'pass() 應回報終局');
+      eq(g.phase, 'scoring');
+      eq(g.play(P('E5')).ok, false, '終局後不能再落子');
+    });
+    test('停一手之間有落子 → 不會結束', () => {
+      const g = new Game();
+      playSeq(g, 'pass E5 pass');
+      eq(g.phase, 'playing');
+    });
+    test('認輸', () => {
+      const g = new Game();
+      playSeq(g, 'E5');
+      g.resign();
+      eq(g.phase, 'ended');
+      eq(g.result.reason, 'resign');
+      eq(g.result.winner, BLACK, '白方認輸，黑方勝');
+    });
+    test('點死子後繼續對局', () => {
+      const g = new Game();
+      playSeq(g, 'E5 pass pass');
+      g.resumePlay();
+      eq(g.phase, 'playing');
+      playSeq(g, 'C3');
+      eq(g.toPlay, BLACK);
+    });
+
+    /* ================================================================ */
+    describe('數子法計分');
+    test('含公氣的終局：空點同時接觸兩色不算地', () => {
+      // 每一列：C 為黑、D 為公氣、E 為白
+      const b = Board.fromRows(Array(9).fill('..X.O....'));
+      const s = scoreArea(b, [], 7);
+      eq(s.black.stones, 9); eq(s.black.territory, 18); eq(s.black.total, 27);
+      eq(s.white.stones, 9); eq(s.white.territory, 36); eq(s.white.total, 52);
+      eq(s.owner[P('D5')], EMPTY, 'D 路為公氣');
+      eq(s.winner, WHITE); eq(s.margin, 25);
+    });
+    test('標記死子後，死子所在處算對方的地', () => {
+      const rows = Array(9).fill('...XO....');
+      rows[4] = '.O.XO....';         // B5 為黑地中的白死子
+      const b = Board.fromRows(rows);
+      const alive = scoreArea(b, [], 7);
+      eq(alive.black.territory, 0, '未標記死子時，黑地被破壞');
+      eq(alive.black.total, 9); eq(alive.white.total, 53);
+      const dead = scoreArea(b, [P('B5')], 7);
+      eq(dead.black.stones, 9); eq(dead.black.territory, 27); eq(dead.black.total, 36);
+      eq(dead.white.stones, 9); eq(dead.white.total, 52);
+      eq(dead.winner, WHITE); eq(dead.margin, 16);
+    });
+    test('對局中點選棋串切換死活並確認計分', () => {
+      const g = new Game({ komi: 7 });
+      playSeq(g, 'C3 G7 C4 G6 pass pass');
+      eq(g.phase, 'scoring');
+      g.toggleDead(P('G7'));
+      assert(g.dead.has(P('G7')) && g.dead.has(P('G6')), '整串棋都應被標記');
+      g.toggleDead(P('G6'));
+      eq(g.dead.size, 0, '再點一次應取消標記');
+      g.toggleDead(P('G6'));
+      const result = g.finishScoring();
+      eq(g.phase, 'ended');
+      eq(result.score.black.total, 81, '黑方 2 子 + 79 地');
+      eq(result.score.white.total, 7, '白方只有貼目');
+      eq(result.winner, BLACK); eq(result.margin, 74);
+    });
+    test('貼目可調整（3.5 目時黑勝半目）', () => {
+      // 黑：A–D 四路 36 子地；白：E 路 9 子 + F–J 四路 36 地
+      const b = Board.fromRows(Array(9).fill('...XO....'));
+      const s = scoreArea(b, [], 3.5);
+      eq(s.black.total, 36); eq(s.white.total, 48.5);
+      const s2 = scoreArea(Board.fromRows(Array(9).fill('....XO...')), [], 3.5);
+      eq(s2.black.total, 45); eq(s2.white.total, 39.5); eq(s2.winner, BLACK); eq(s2.margin, 5.5);
+    });
+
+    /* ================================================================ */
+    describe('悔棋');
+    test('悔棋後盤面與提子數正確還原', () => {
+      const g = new Game();
+      playSeq(g, KO_SETUP);
+      const keyBefore = g.board.key;
+      playSeq(g, 'F5');
+      eq(g.captures[BLACK], 1);
+      assert(g.undo(), 'undo 應成功');
+      eq(g.board.key, keyBefore, '盤面 hash 應還原');
+      eq(g.captures[BLACK], 0, '提子數應還原');
+      eq(g.board.cells[P('E5')], WHITE, '被提的子應回到盤上');
+      eq(g.board.cells[P('F5')], EMPTY);
+      eq(g.toPlay, BLACK); eq(g.moveNumber, 8);
+    });
+    test('可以連續悔棋直到開局', () => {
+      const g = new Game();
+      const emptyKey = g.board.key;
+      playSeq(g, KO_SETUP + ' F5 A1 J9 E5');
+      eq(g.captures[WHITE], 1);
+      while (g.undo()) { /* 連續悔棋 */ }
+      eq(g.moveNumber, 0); eq(g.board.key, emptyKey);
+      eq(g.captures[BLACK], 0); eq(g.captures[WHITE], 0);
+      eq(g.toPlay, BLACK);
+      eq(g.undo(), false, '沒有棋可悔時回傳 false');
+    });
+    test('悔棋後劫的狀態仍正確', () => {
+      const g = new Game();
+      playSeq(g, KO_SETUP + ' F5 A1');
+      g.undo();                                  // 撤銷白 A1
+      eq(g.check(P('E5')).reason, 'ko', '回到提劫後，白方仍不能立即回提');
+      g.undo();                                  // 撤銷黑 F5
+      playSeq(g, 'F5');                          // 重新提劫
+      eq(g.captures[BLACK], 1);
+    });
+    test('悔棋可撤銷停一手與認輸', () => {
+      const g = new Game();
+      playSeq(g, 'E5 pass pass');
+      g.undo();
+      eq(g.phase, 'playing'); eq(g.passes, 1); eq(g.toPlay, BLACK, '撤銷黑方的停一手後輪到黑方');
+      g.resign();
+      g.undo();
+      eq(g.phase, 'playing', '撤銷認輸'); eq(g.result, null);
+    });
+
+    /* ================================================================ */
+    describe('Zobrist hash 與存檔');
+    test('不同手順到達同一局面，hash 相同', () => {
+      const a = new Game(); playSeq(a, 'C3 G7 C7 G3');
+      const b = new Game(); playSeq(b, 'C7 G3 C3 G7');
+      eq(a.board.key, b.board.key);
+    });
+    test('增量 hash 與重新建立盤面的 hash 一致（含提子）', () => {
+      const g = new Game();
+      playSeq(g, KO_SETUP + ' F5');
+      const rebuilt = board9({ 6: '....XO...', 5: '...X.XO..', 4: '....XO...', 1: '........X' });
+      eq(g.board.key, rebuilt.key);
+    });
+    test('序列化後還原：盤面、提子、輪次與悔棋歷史', () => {
+      const g = new Game({ komi: 6.5 });
+      playSeq(g, KO_SETUP + ' F5 pass');
+      g.times[BLACK] = 12345;
+      const restored = Game.deserialize(JSON.parse(JSON.stringify(g.serialize())));
+      eq(restored.board.key, g.board.key);
+      eq(restored.captures[BLACK], 1); eq(restored.toPlay, BLACK);
+      eq(restored.moveNumber, 10); eq(restored.komi, 6.5);
+      eq(restored.times[BLACK], 12345);
+      assert(restored.undo() && restored.undo(), '還原後應可悔棋');
+      eq(restored.captures[BLACK], 0);
+    });
+    test('序列化保存點死子與終局狀態', () => {
+      const g = new Game();
+      playSeq(g, 'C3 G7 pass pass');
+      g.toggleDead(P('G7'));
+      const s1 = Game.deserialize(JSON.parse(JSON.stringify(g.serialize())));
+      eq(s1.phase, 'scoring'); assert(s1.dead.has(P('G7')), '死子標記應保留');
+      g.finishScoring();
+      const s2 = Game.deserialize(JSON.parse(JSON.stringify(g.serialize())));
+      eq(s2.phase, 'ended'); eq(s2.result.winner, BLACK);
+    });
+
+    /* ---------------- 執行 ---------------- */
+    async function run() {
+      const root = document.getElementById('results');
+      let passed = 0;
+      let total = 0;
+      for (const group of groups) {
+        const h = document.createElement('h2');
+        h.textContent = group.name;
+        const ul = document.createElement('ul');
+        root.append(h, ul);
+        for (const t of group.tests) {
+          total++;
+          const li = document.createElement('li');
+          const t0 = performance.now();
+          try {
+            await t.fn();
+            li.className = 'pass';
+            passed++;
+            li.textContent = t.name;
+          } catch (err) {
+            li.className = 'fail';
+            li.textContent = t.name;
+            const e = document.createElement('span');
+            e.className = 'err';
+            e.textContent = err.message;
+            li.append(e);
+          }
+          const ms = document.createElement('span');
+          ms.className = 'ms';
+          ms.textContent = `${(performance.now() - t0).toFixed(1)} ms`;
+          li.append(ms);
+          ul.append(li);
+        }
+      }
+      const failed = total - passed;
+      const summary = document.getElementById('summary');
+      summary.textContent = failed === 0 ? `全部通過：${passed} / ${total}` : `失敗 ${failed} 項，通過 ${passed} / ${total}`;
+      summary.className = failed === 0 ? 'ok' : 'bad';
+      document.title = `${failed === 0 ? '✔ 通過' : '✘ 失敗'} — 1142927-FinalTerm 九路圍棋｜規則測試`;
+      window.testSummary = { passed, failed, total };
+    }
+    run();
+  </script>
+</body>
+</html>
