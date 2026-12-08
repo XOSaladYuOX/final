@@ -78,6 +78,7 @@ export class BoardRenderer {
     this.dead = new Set();       // 點死子模式中被標記的死子
     this.owner = null;           // 地盤歸屬（點死子與終局時顯示）
     this.hover = null;           // 游標預覽 { point, color, legal }
+    this.analysis = null;        // 電腦思考中的分析：{ candidates:[{point,label}], ownership } 
     this.options = { showCoords: true, atariWarning: true };
     this.layout = null;
 
@@ -112,6 +113,15 @@ export class BoardRenderer {
     if (state.atari) this.atari = state.atari;
     if (state.dead) this.dead = state.dead;
     if ('owner' in state) this.owner = state.owner;
+  }
+
+  /**
+   * 電腦的分析（AI 視角）：候選點與每點歸屬預測；傳入 null 清除。
+   * @param {{candidates:{point:number,label:string}[], ownership:Float32Array|null}|null} analysis
+   *   ownership：+1 必屬黑、-1 必屬白
+   */
+  setAnalysis(analysis) {
+    this.analysis = analysis;
   }
 
   /** 設定游標預覽；傳入 null 清除 */
@@ -656,6 +666,9 @@ export class BoardRenderer {
       }
     }
 
+    // AI 視角：空點上的地盤預測（漸層色）
+    if (this.analysis?.ownership && !intro) this.#drawOwnership(g, this.analysis.ownership, false);
+
     // 棋子（含落下中的動畫），死子半透明並在上方畫地盤標記
     for (let p = 0; p < this.cells.length; p++) {
       const color = this.cells[p];
@@ -678,6 +691,11 @@ export class BoardRenderer {
       g.restore();
       return;
     }
+    if (this.analysis) {
+      // 預測會被吃掉的棋子：上方畫對方顏色的小方塊
+      if (this.analysis.ownership) this.#drawOwnership(g, this.analysis.ownership, true);
+      this.#drawCandidates(g, this.analysis.candidates);
+    }
     if (this.options.atariWarning) this.#drawAtari(g, t);
     if (this.lastMove >= 0 && this.cells[this.lastMove] !== EMPTY) this.#drawLastMove(g, t);
     if (this.hover) this.#drawHover(g);
@@ -697,6 +715,58 @@ export class BoardRenderer {
     roundRectPath(g, x - s / 2, y - s / 2, s, s, s * 0.22);
     g.fill();
     g.stroke();
+  }
+
+  /**
+   * 地盤預測：空點畫柔和的圓形漸層（黑方偏暗、白方偏亮，越確定越明顯）；
+   * onStones 為 true 時改為在「預測會被吃」的棋子上畫對方顏色的小方塊
+   */
+  #drawOwnership(g, ownership, onStones) {
+    const cell = this.layout.cell;
+    for (let p = 0; p < this.cells.length; p++) {
+      const o = ownership[p];
+      const color = this.cells[p];
+      const [x, y] = this.#center(p);
+      if (onStones) {
+        if (color === EMPTY || Math.abs(o) < 0.6) continue;
+        if ((color === BLACK && o > 0) || (color === WHITE && o < 0)) continue;
+        const s = cell * 0.26;
+        g.fillStyle = o > 0 ? 'rgba(18, 18, 20, 0.7)' : 'rgba(252, 249, 240, 0.85)';
+        roundRectPath(g, x - s / 2, y - s / 2, s, s, s * 0.22);
+        g.fill();
+        continue;
+      }
+      if (color !== EMPTY || Math.abs(o) < 0.12) continue;
+      const a = Math.min(1, Math.abs(o)) * 0.5;
+      const rgb = o > 0 ? '20, 20, 24' : '255, 252, 242';
+      const grad = g.createRadialGradient(x, y, 0, x, y, cell * 0.55);
+      grad.addColorStop(0, `rgba(${rgb}, ${a})`);
+      grad.addColorStop(1, `rgba(${rgb}, 0)`);
+      g.fillStyle = grad;
+      g.fillRect(x - cell * 0.55, y - cell * 0.55, cell * 1.1, cell * 1.1);
+    }
+  }
+
+  /** 候選點：淡淡的圓圈與文字（第一名用較明顯的顏色） */
+  #drawCandidates(g, candidates) {
+    const r = this.layout.r;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    candidates.forEach(({ point, label }, i) => {
+      if (point < 0 || this.cells[point] !== EMPTY) return;
+      const [x, y] = this.#center(point);
+      const best = i === 0;
+      g.fillStyle = best ? 'rgba(70, 190, 255, 0.32)' : 'rgba(180, 225, 255, 0.2)';
+      g.strokeStyle = best ? 'rgba(120, 210, 255, 0.85)' : 'rgba(200, 235, 255, 0.55)';
+      g.lineWidth = Math.max(1, r * 0.08);
+      g.beginPath();
+      g.arc(x, y, r * 0.82, 0, TAU);
+      g.fill();
+      g.stroke();
+      g.fillStyle = best ? 'rgba(10, 30, 45, 0.95)' : 'rgba(10, 30, 45, 0.75)';
+      g.font = `700 ${Math.round(r * (label.length > 3 ? 0.52 : 0.62))}px system-ui, sans-serif`;
+      g.fillText(label, x, y + r * 0.03);
+    });
   }
 
   /** 叫吃警示：只剩一氣的棋子外圍微微閃爍的紅光 */

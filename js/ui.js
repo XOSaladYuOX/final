@@ -137,11 +137,11 @@ export class UI {
       if (target && !target.disabled) onAction(target.dataset.action);
     });
 
-    // 對話框：關閉鈕、點背景關閉
+    // 對話框：關閉鈕、點背景關閉（data-static 的對話框不能點背景或按 Esc 關閉）
     document.querySelectorAll('.modal').forEach((modal) => {
       modal.inert = true;
       modal.addEventListener('click', (e) => {
-        if (e.target === modal || e.target.closest('[data-close]')) this.closeModal(modal.id);
+        if ((e.target === modal && !modal.hasAttribute('data-static')) || e.target.closest('[data-close]')) this.closeModal(modal.id);
       });
     });
     $('#confirm-ok').addEventListener('click', () => this.#resolveConfirm(true));
@@ -154,9 +154,19 @@ export class UI {
     document.querySelectorAll('[data-volume]').forEach((input) => {
       input.addEventListener('input', () => onSetting(input.dataset.volume, Number(input.value) / 100));
     });
-    // 對電腦的難度與執子（執子以 BLACK / WHITE 數值儲存）
+    // 數值滑桿（電腦思考秒數）
+    document.querySelectorAll('[data-range]').forEach((input) => {
+      input.addEventListener('input', () => {
+        this.#showRange(input.dataset.range, Number(input.value));
+        onSetting(input.dataset.range, Number(input.value));
+      });
+    });
+    // 對電腦的難度與執子（執子以 BLACK / WHITE 數值儲存）；選「變態」時跳出「你確定嗎？」提示
     document.querySelectorAll('.segmented input').forEach((input) => {
-      input.addEventListener('change', () => onSetting(input.name, input.name === 'aiHuman' ? Number(input.value) : input.value));
+      input.addEventListener('change', () => {
+        if (input.name === 'aiLevel') $('#level-warn').hidden = input.value !== 'insane';
+        onSetting(input.name, input.name === 'aiHuman' ? Number(input.value) : input.value);
+      });
     });
 
     createDiagramDefs();
@@ -212,16 +222,16 @@ export class UI {
     if (id === 'modal-confirm') this.#resolveConfirm(false);
   }
 
-  /** 關閉最上層的對話框；沒有開啟中的對話框時回傳 false */
+  /** 關閉最上層的對話框（Esc）；沒有可關閉的對話框時回傳 false */
   closeTopModal() {
     const top = this.modalStack[this.modalStack.length - 1];
-    if (!top) return false;
+    if (!top || document.getElementById(top).hasAttribute('data-static')) return false;
     this.closeModal(top);
     return true;
   }
 
   closeAllModals() {
-    while (this.closeTopModal()) { /* 逐一關閉 */ }
+    while (this.modalStack.length) this.closeModal(this.modalStack[this.modalStack.length - 1]);
   }
 
   /** 確認對話框，回傳使用者是否按下確定 */
@@ -305,6 +315,23 @@ export class UI {
     });
   }
 
+  /**
+   * 電腦思考面板：勝率、細節文字與進度條。傳入 null 隱藏。
+   * @param {{winrate:number|null, detail:string, progress:number, thinking:boolean, insane?:boolean}|null} meter
+   */
+  setAiMeter(meter) {
+    const el = $('#ai-meter');
+    el.hidden = !meter;
+    if (!meter) return;
+    el.classList.toggle('idle', !meter.thinking);
+    el.classList.toggle('insane', Boolean(meter.insane));
+    $('#ai-winrate').textContent = meter.winrate === null ? 'AI 勝率 —' : `AI 勝率 ${Math.round(meter.winrate * 100)}%`;
+    $('#ai-detail').textContent = meter.detail;
+    const pct = Math.round(Math.min(1, Math.max(0, meter.progress)) * 100);
+    $('#ai-bar-fill').style.width = `${pct}%`;
+    el.querySelector('.ai-bar').setAttribute('aria-valuenow', String(pct));
+  }
+
   /** 依對局階段切換按鈕組與可用狀態 */
   setControls({ phase, canUndo, canAct }) {
     const scoring = phase === 'scoring';
@@ -316,6 +343,38 @@ export class UI {
     this.el.actionsPlay.querySelector('[data-action="undo"]').disabled = !canUndo;
   }
 
+  /**
+   * 「變態」模型載入視窗：下載進度（MB）、建立推論引擎、失敗訊息
+   * @param {{phase:'start'|'download'|'init'|'error', loaded?:number, total?:number, cached?:boolean, message?:string}} p
+   */
+  showNnLoading(p) {
+    const mb = (bytes) => (bytes / 1048576).toFixed(1);
+    const failed = p.phase === 'error';
+    let text = '準備下載 KataGo 神經網路模型…';
+    let detail = '';
+    let progress = 0;
+    if (p.phase === 'download') {
+      text = p.cached ? '從瀏覽器快取讀取模型…' : '下載 KataGo 神經網路模型（只有第一次需要下載）…';
+      detail = `${mb(p.loaded)} / ${mb(p.total)} MB`;
+      progress = p.loaded / p.total;
+    } else if (p.phase === 'init') {
+      text = '建立推論引擎（優先使用 WebGPU，不支援時改用 WASM）…';
+      detail = '模型已就緒，正在初始化';
+      progress = 1;
+    } else if (failed) {
+      text = '無法載入神經網路（網路中斷，或瀏覽器不支援 WebAssembly／Web Worker）。已自動改用「困難」（MCTS）。';
+      detail = p.message;
+    }
+    $('#modal-nn').classList.toggle('failed', failed);
+    $('#nn-text').textContent = text;
+    $('#nn-detail').textContent = detail;
+    $('#nn-cancel').hidden = failed;
+    $('#nn-continue').hidden = !failed;
+    const pct = Math.round(Math.min(1, progress) * 100);
+    $('#nn-bar-fill').style.width = `${pct}%`;
+    $('#modal-nn .ai-bar').setAttribute('aria-valuenow', String(pct));
+  }
+
   /* ---------------- 設定 ---------------- */
 
   fillSettings(settings) {
@@ -325,7 +384,16 @@ export class UI {
     document.querySelectorAll('.segmented input').forEach((input) => {
       input.checked = String(settings[input.name]) === input.value;
     });
+    document.querySelectorAll('[data-range]').forEach((input) => {
+      input.value = settings[input.dataset.range];
+      this.#showRange(input.dataset.range, settings[input.dataset.range]);
+    });
     this.setKomi(settings.komi);
+  }
+
+  #showRange(key, value) {
+    const out = document.querySelector(`[data-range-output="${key}"]`);
+    if (out) out.textContent = `${value} 秒`;
   }
 
   /** 同步音量滑桿與各個靜音鈕的狀態 */
@@ -345,6 +413,72 @@ export class UI {
   }
 
   /* ---------------- 終局結果 ---------------- */
+
+  /**
+   * 結果視窗中的「電腦這局的表現」：統計數字、勝率折線圖、玩家敗著。傳入 null 隱藏。
+   * @param {{stats:[string,string][], points:{move:number, winrate:number}[], blunders:{move:number, label:string}[]}|null} report
+   *   points：電腦每一手思考後的勝率（move 為手數）；blunders：讓電腦勝率跳升最多的玩家著手
+   */
+  showAiReport(report) {
+    const section = $('#ai-report');
+    section.hidden = !report;
+    $('#modal-result .result-card').classList.toggle('has-report', Boolean(report));
+    if (!report) return;
+    const stats = $('#ai-report-stats');
+    stats.replaceChildren(...report.stats.map(([label, value]) => {
+      const div = document.createElement('div');
+      const dt = document.createElement('dt');
+      const dd = document.createElement('dd');
+      dt.textContent = label;
+      dd.textContent = value;
+      div.append(dt, dd);
+      return div;
+    }));
+
+    const chart = $('#ai-chart');
+    const W = 480;
+    const H = 100;
+    const pad = { l: 34, r: 8, t: 8, b: 16 };
+    const pts = report.points;
+    const maxMove = Math.max(10, ...pts.map((p) => p.move));
+    const x = (m) => pad.l + ((W - pad.l - pad.r) * m) / maxMove;
+    const y = (w) => pad.t + (H - pad.t - pad.b) * (1 - w);
+    const nodes = [];
+    for (const w of [0, 0.5, 1]) {
+      nodes.push(svg('line', { x1: pad.l, x2: W - pad.r, y1: y(w), y2: y(w), class: w === 0.5 ? 'half' : 'grid' }));
+      const label = svg('text', { x: pad.l - 4, y: y(w) + 3, 'text-anchor': 'end' });
+      label.textContent = `${w * 100}%`;
+      nodes.push(label);
+    }
+    const end = svg('text', { x: W - pad.r, y: H - 3, 'text-anchor': 'end' });
+    end.textContent = `第 ${maxMove} 手`;
+    nodes.push(end);
+    if (pts.length) {
+      const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.move).toFixed(1)} ${y(p.winrate).toFixed(1)}`).join('');
+      nodes.push(svg('path', { d: `${line}L${x(pts[pts.length - 1].move).toFixed(1)} ${y(0)}L${x(pts[0].move).toFixed(1)} ${y(0)}Z`, class: 'area' }));
+      nodes.push(svg('path', { d: line, class: 'line' }));
+    }
+    for (const b of report.blunders) {
+      const p = pts.find((q) => q.move === b.move + 1);
+      if (!p) continue;
+      nodes.push(svg('circle', { cx: x(p.move), cy: y(p.winrate), r: 4, class: 'blunder' }));
+    }
+    chart.replaceChildren(...nodes);
+
+    const text = $('#ai-blunders');
+    text.replaceChildren();
+    if (report.blunders.length) {
+      text.append('你的敗著（電腦勝率跳升最多）：');
+      report.blunders.forEach((b, i) => {
+        if (i) text.append('、');
+        const strong = document.createElement('b');
+        strong.textContent = b.label;
+        text.append(strong);
+      });
+    } else {
+      text.textContent = '這局沒有明顯的敗著。';
+    }
+  }
 
   /**
    * 顯示終局結果：分數以數字滾動呈現，結束後浮現勝負文字。

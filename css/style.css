@@ -233,6 +233,26 @@ body[data-turn="white"] .player[data-color="black"] { opacity: 0.6; }
 .player.thinking .player-name { animation: breathe 1.2s ease-in-out infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* 電腦思考進度：勝率、細節與進度條 */
+.ai-meter {
+  display: grid; gap: 6px;
+  padding: 10px 14px; border-radius: 12px;
+  background: rgba(70, 160, 220, 0.08);
+  border: 1px solid rgba(120, 200, 255, 0.16);
+}
+.ai-meter[hidden] { display: none; }
+.ai-meter-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.ai-winrate { font-weight: 700; font-variant-numeric: tabular-nums; color: #bfe6ff; }
+.ai-detail { font-size: 0.74rem; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+.ai-bar { height: 6px; border-radius: 99px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.ai-bar i {
+  display: block; height: 100%; width: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #4fb6f0, #9ee0ff);
+  transition: width 0.15s linear;
+}
+.ai-meter.idle .ai-bar i { opacity: 0.35; }
+
 .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .actions[hidden] { display: none; }
 #actions-score .primary { grid-column: 1 / -1; }
@@ -341,6 +361,8 @@ body[data-turn="white"] .player[data-color="black"] { opacity: 0.6; }
 }
 .stepper { display: flex; align-items: center; gap: 8px; }
 .setting-row.volume { display: grid; grid-template-columns: 5.5em 1fr auto; }
+.setting-row.range { display: grid; grid-template-columns: 9em 1fr 3.4em; }
+.setting-row.range output { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
 .setting-note { margin: 10px 0 0; font-size: 0.78rem; color: var(--muted); }
 input[type="range"] { width: 100%; accent-color: var(--gold); cursor: pointer; }
 .mute-toggle .ico-off, .mute-toggle[aria-pressed="true"] .ico-on { display: none; }
@@ -392,6 +414,57 @@ input[type="range"] { width: 100%; accent-color: var(--gold); cursor: pointer; }
 }
 .segmented input:checked + span small { color: var(--gold-2); }
 .segmented input:focus-visible + span { outline: 2px solid var(--gold); outline-offset: 2px; }
+.segmented.levels { grid-template-columns: repeat(2, 1fr); }
+
+/* 「變態」難度：紅紫色標籤與「你確定嗎？」提示 */
+.level-insane b {
+  background: linear-gradient(90deg, #ff5f6d, #c86bff);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.level-insane span { border-color: rgba(200, 107, 255, 0.35); }
+.segmented .level-insane input:checked + span {
+  background: linear-gradient(160deg, rgba(255, 80, 110, 0.24), rgba(150, 70, 255, 0.2));
+  border-color: rgba(220, 100, 255, 0.85);
+  box-shadow: 0 6px 22px rgba(200, 80, 255, 0.25), inset 0 0 0 1px rgba(255, 120, 200, 0.3);
+}
+.segmented .level-insane input:checked + span small { color: #f3c2ff; }
+.level-warn {
+  margin: 10px 0 0; padding: 8px 12px; border-radius: 12px;
+  font-size: 0.8rem; color: #ffe1f4;
+  background: linear-gradient(160deg, rgba(255, 80, 110, 0.18), rgba(150, 70, 255, 0.16));
+  border: 1px solid rgba(220, 100, 255, 0.45);
+  animation: warn-pop 0.35s var(--ease-back);
+}
+.level-warn[hidden] { display: none; }
+.level-warn b { margin-right: 4px; color: #fff; }
+@keyframes warn-pop { from { opacity: 0; transform: translateY(-4px) scale(0.96); } }
+
+/* 「變態」：思考面板改用紅紫色調，模型載入視窗 */
+.ai-meter.insane { background: rgba(170, 70, 230, 0.1); border-color: rgba(220, 110, 255, 0.24); }
+.ai-meter.insane .ai-winrate { color: #f0c6ff; }
+.ai-meter.insane .ai-bar i, #modal-nn .ai-bar i { background: linear-gradient(90deg, #ff5f6d, #c86bff); }
+.nn-text { margin: 0 0 12px; }
+.nn-detail { margin: 8px 0 0; min-height: 1.4em; font-size: 0.8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+#modal-nn.failed .nn-text { color: var(--red); }
+#modal-nn.failed .ai-bar, #modal-nn .btn[hidden] { display: none; }
+
+/* 終局：電腦這局的表現（平均模擬次數、勝率曲線、玩家敗著） */
+.ai-report { margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08); text-align: left; }
+.ai-report[hidden] { display: none; }
+.ai-report h3 { margin: 0 0 8px; font-size: 0.8rem; color: var(--gold); letter-spacing: 0.2em; }
+.ai-report-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 6px; margin: 0 0 8px; }
+.ai-report-stats div { padding: 4px 8px; border-radius: 10px; background: rgba(255, 255, 255, 0.04); }
+.ai-report-stats dt { font-size: 0.68rem; color: var(--muted); }
+.ai-report-stats dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ai-chart { display: block; width: 100%; height: auto; }
+.ai-chart .grid { stroke: rgba(255, 255, 255, 0.08); stroke-width: 1; }
+.ai-chart .half { stroke: rgba(255, 255, 255, 0.22); stroke-dasharray: 3 3; }
+.ai-chart .area { fill: rgba(79, 182, 240, 0.14); }
+.ai-chart .line { fill: none; stroke: #7fd0ff; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.ai-chart .blunder { fill: var(--red); stroke: #fff; stroke-width: 1.2; }
+.ai-chart text { fill: var(--muted); font-size: 9px; }
+.ai-blunders { margin: 6px 0 0; font-size: 0.8rem; color: var(--muted); }
+.ai-blunders b { color: #ffb3aa; }
 
 /* 規則說明 */
 .rules { display: grid; gap: 22px; }
@@ -444,6 +517,11 @@ input[type="range"] { width: 100%; accent-color: var(--gold); cursor: pointer; }
 .score-col dl .muted { opacity: 0.4; }
 .score-col dd { margin: 0; font-variant-numeric: tabular-nums; }
 .score-total { font-size: 2.2rem; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--gold-2); }
+/* 有電腦報告時，計分表縮小一些，讓整張卡片放得下 */
+.has-report .result-title { font-size: clamp(1.8rem, 6vw, 2.3rem); }
+.has-report .score-col { padding: 10px 12px; gap: 3px; }
+.has-report .score-col .player-stone { width: 26px; height: 26px; }
+.has-report .score-total { font-size: 1.7rem; }
 
 /* 粒子與彩帶圖層（在對話框之上、提示訊息之下） */
 #fx { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 45; }

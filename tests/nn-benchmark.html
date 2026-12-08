@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>1142927-FinalTerm 九路圍棋｜「變態」對「困難」</title>
+  <!-- 讓 GitHub Pages 也能 cross-origin isolation（WASM 多執行緒需要） -->
+  <script src="../coi-serviceworker.js"></script>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0; padding: 32px clamp(16px, 4vw, 48px);
+      font-family: "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif;
+      background: #0d0f14; color: #ece6da; line-height: 1.6;
+    }
+    h1 { font-family: "Noto Serif TC", "Songti TC", "PMingLiU", serif; font-weight: 600; margin: 0 0 4px; }
+    .sub { color: #9f998e; margin: 0 0 20px; }
+    h2 { font-size: 1rem; color: #e6c07b; margin: 26px 0 8px; letter-spacing: .05em; }
+    code { font-family: ui-monospace, Consolas, monospace; font-size: .9em; }
+    a { color: #e6c07b; }
+    .checks { display: grid; gap: 6px; max-width: 760px; }
+    .check { padding: 8px 14px; border-radius: 10px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); }
+    .check.ok { background: rgba(80,200,120,.13); border-color: rgba(80,200,120,.45); }
+    .check.bad { background: rgba(255,90,80,.13); border-color: rgba(255,90,80,.45); }
+    .check b { margin-right: 6px; }
+    .check.ok b::before { content: "✔ "; color: #6fe39a; }
+    .check.bad b::before { content: "✘ "; color: #ff7468; }
+    .check.run b::before { content: "… "; color: #e6c07b; }
+    table { border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: .9rem; }
+    th, td { padding: 4px 12px; text-align: left; border-bottom: 1px solid rgba(255,255,255,.07); }
+    th { color: #9f998e; font-weight: 500; }
+    tr.win td:nth-child(3) { color: #8ef0b0; }
+    tr.loss td:nth-child(3) { color: #ff9a90; }
+    .muted { color: #77716a; }
+    details { max-width: 760px; margin: 6px 0; }
+    summary { cursor: pointer; color: #9f998e; }
+    .record { font-family: ui-monospace, Consolas, monospace; font-size: .8rem; color: #c9c2b5; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <h1>1142927-FinalTerm 九路圍棋 — 「變態」對「困難」</h1>
+  <p class="sub">
+    開啟後自動載入 KataGo 神經網路，讓「變態」（<code>js/nn-worker.js</code>，PUCT）和「困難」（<code>js/ai-worker.js</code>，MCTS＋RAVE）
+    自動對戰，黑白交換，並量測模型載入時間、每手思考時間與每秒推論次數。兩個引擎都和遊戲中一樣在 Web Worker 執行。
+    網址參數：<code>?games=10&amp;secs=4&amp;hard=3&amp;backend=auto</code>（secs：變態每手上限秒數；hard：困難每手秒數）。
+    <a href="../index.html">← 回到遊戲</a>
+  </p>
+
+  <div class="checks" id="checks"></div>
+
+  <h2>自動對戰（奇數局變態執黑）</h2>
+  <table>
+    <thead><tr><th>局</th><th>變態執</th><th>結果</th><th>手數</th><th>變態每手 visits</th><th>變態每手思考</th></tr></thead>
+    <tbody id="games"></tbody>
+  </table>
+
+  <h2>棋譜（變態的著手附上勝率；停一手附上原因；輸的局自動展開）</h2>
+  <div id="records"></div>
+
+  <script type="module">
+    import { WorkerAi } from '../js/ai-client.js';
+    import { Game, PASS } from '../js/game.js';
+    import { BLACK, WHITE, toCoord } from '../js/rules.js';
+
+    const params = new URLSearchParams(location.search);
+    const GAMES = Number(params.get('games') || 10);
+    const SECS = Number(params.get('secs') || 4);
+    const HARD_SECS = Number(params.get('hard') || 3);
+    const BACKEND = params.get('backend') || 'auto';
+    const MAX_MOVES = 200;
+    const $ = (id) => document.getElementById(id);
+
+    const checks = {};
+    function check(key, label) {
+      const el = document.createElement('div');
+      el.className = 'check run';
+      el.innerHTML = '<b></b><span></span>';
+      el.querySelector('b').textContent = label;
+      $('checks').append(el);
+      checks[key] = el;
+    }
+    function setCheck(key, state, text) {
+      checks[key].className = `check ${state}`;
+      checks[key].querySelector('span').textContent = text;
+    }
+    check('load', '模型載入時間');
+    check('games', `「變態」對「困難」${GAMES} 局全勝`);
+    check('think', '「變態」每手平均思考時間與 visits');
+    check('speed', '每秒推論次數');
+
+    const nn = new WorkerAi(new URL('../js/nn-worker.js', import.meta.url));
+    const hard = new WorkerAi(new URL('../js/ai-worker.js', import.meta.url));
+
+    const t0 = performance.now();
+    let info;
+    try {
+      info = await nn.request('init', { backend: BACKEND }, (p) => {
+        if (p.phase === 'download') setCheck('load', 'run', `下載 ${(p.loaded / 1048576).toFixed(1)} / ${(p.total / 1048576).toFixed(1)} MB`);
+      });
+    } catch (error) {
+      setCheck('load', 'bad', `失敗：${error.message}`);
+      throw error;
+    }
+    setCheck('load', 'ok', `${((performance.now() - t0) / 1000).toFixed(1)} 秒（${info.cached ? '來自 Cache API 快取' : '下載'} ${info.modelMB.toFixed(1)} MB＋建立推論引擎）・後端 ${info.backend.toUpperCase()}${info.threads ? `（${info.threads} 執行緒）` : ''}・crossOriginIsolated=${self.crossOriginIsolated}`);
+
+    /** 一局：回傳勝負與「變態」的統計 */
+    async function playGame(index, row) {
+      const game = new Game({ komi: 7 });
+      const nnColor = index % 2 === 0 ? BLACK : WHITE;
+      const stats = { thinks: 0, ms: 0, visits: 0, evals: 0, evalMs: 0 };
+      const lowStreak = [];
+      const record = [];
+      let illegal = 0;
+      let resigned = null;
+      while (game.phase === 'playing' && game.moveNumber < MAX_MOVES) {
+        const moves = game.moves.map((m) => m.point);
+        let move;
+        let note = '';
+        if (game.toPlay === nnColor) {
+          const r = await nn.think({ moves, komi: game.komi, timeMs: SECS * 1000 });
+          stats.thinks++;
+          stats.ms += r.elapsed;
+          stats.visits += r.visits;
+          stats.evals += r.nnEvals;
+          stats.evalMs += r.nnMs;
+          // 與遊戲相同：勝率連續 3 手低於 3% 就認輸
+          lowStreak.push(r.winrate < 0.03);
+          move = lowStreak.slice(-3).length === 3 && lowStreak.slice(-3).every(Boolean) ? 'resign' : r.move;
+          note = `(${Math.round(r.winrate * 100)}%${move === PASS ? ` ${r.reason} 數子${r.ownershipLead > 0 ? '+' : ''}${r.ownershipLead}` : ''})`;
+        } else {
+          move = (await hard.think({ moves, komi: game.komi, timeMs: HARD_SECS * 1000 })).move;
+        }
+        const color = game.toPlay === BLACK ? 'B' : 'W';
+        if (move === 'resign') {
+          record.push(`${color} 認輸`);
+          resigned = game.toPlay;
+          break;
+        }
+        // 規則引擎不接受的著手（理論上不會發生）當作停一手
+        const ok = move !== PASS && game.play(move).ok;
+        if (!ok) {
+          if (move !== PASS) illegal++;
+          game.pass();
+        }
+        record.push(`${color} ${move === PASS ? 'pass' : toCoord(move, 9)}${ok || move === PASS ? '' : '(不合法→pass)'}${note}`);
+        row.children[3].textContent = game.moveNumber;
+      }
+      let winner;
+      let detail;
+      if (resigned !== null) {
+        winner = resigned === BLACK ? WHITE : BLACK;
+        detail = `${resigned === nnColor ? '變態' : '困難'}中盤認輸`;
+      } else {
+        // 終局：與遊戲中的「變態」相同，用神經網路的 ownership 判定死子後數子
+        const { dead } = await nn.ownership({ moves: game.moves.map((m) => m.point), komi: game.komi });
+        game.phase = 'scoring';
+        game.setDead(dead);
+        const score = game.score();
+        winner = score.winner;
+        detail = winner === 0 ? '和局' : `${winner === BLACK ? 'B' : 'W'}+${score.margin}`;
+      }
+      return { win: winner === nnColor, detail, nnColor, moves: game.moveNumber, record, illegal, ...stats };
+    }
+
+    let wins = 0;
+    const results = [];
+    const total = { thinks: 0, ms: 0, visits: 0, evals: 0, evalMs: 0 };
+    for (let i = 0; i < GAMES; i++) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>${i + 1}</td><td>${i % 2 === 0 ? '黑' : '白'}</td><td class="muted">對局中…</td><td>0</td><td></td><td></td>`;
+      $('games').append(tr);
+      const r = await playGame(i, tr);
+      results.push({ win: r.win, detail: r.detail, nnColor: r.nnColor === BLACK ? 'B' : 'W', illegal: r.illegal, record: r.record });
+      if (r.win) wins++;
+      const details = document.createElement('details');
+      details.open = !r.win;
+      details.innerHTML = '<summary></summary><p class="record"></p>';
+      details.querySelector('summary').textContent = `第 ${i + 1} 局：${r.win ? '變態勝' : '變態敗'}・${r.detail}・${r.moves} 手${r.illegal ? `・不合法著手 ${r.illegal} 次` : ''}`;
+      details.querySelector('.record').textContent = r.record.map((m, k) => `${k + 1}.${m}`).join(' ');
+      $('records').append(details);
+      for (const k of Object.keys(total)) total[k] += r[k];
+      tr.className = r.win ? 'win' : 'loss';
+      tr.children[2].className = '';
+      tr.children[2].textContent = `${r.win ? '變態勝' : '變態敗'}・${r.detail}`;
+      tr.children[4].textContent = r.thinks ? Math.round(r.visits / r.thinks) : '—';
+      tr.children[5].textContent = r.thinks ? `${(r.ms / r.thinks / 1000).toFixed(2)} 秒` : '—';
+      const done = i + 1;
+      setCheck('games', done === GAMES ? (wins === GAMES ? 'ok' : 'bad') : 'run', `${wins} 勝 ${done - wins} 敗（已完成 ${done} / ${GAMES} 局；困難每手 ${HARD_SECS} 秒）`);
+      setCheck('think', done === GAMES ? 'ok' : 'run', `每手平均 ${(total.ms / total.thinks / 1000).toFixed(2)} 秒（上限 ${SECS} 秒）・平均 ${Math.round(total.visits / total.thinks)} visits`);
+      setCheck('speed', done === GAMES ? 'ok' : 'run', `對局中每秒 ${(total.evals / (total.evalMs / 1000)).toFixed(1)} 次推論（${info.backend.toUpperCase()}）・載入時量測 ${info.evalsPerSec.toFixed(1)} 次`);
+    }
+    document.title = `${wins === GAMES ? '✔' : '✘'} ${document.title}`;
+    window.__nnBenchDone = {
+      wins, games: GAMES, backend: info.backend, loadMs: info.loadMs, cached: info.cached,
+      thinkMs: total.ms / total.thinks, visits: total.visits / total.thinks, evalsPerSec: total.evals / (total.evalMs / 1000),
+      results,
+    };
+  </script>
+</body>
+</html>
