@@ -18,8 +18,8 @@
  */
 import * as ort from '../vendor/onnxruntime-web/ort.webgpu.min.mjs';
 import { NnState, rawFeatures, writeSymmetric, decodeOutput, NUM_BIN, NUM_GLOBAL, AREA } from './nn-features.js';
-import { PuctSearch, boardCells } from './puct.js';
-import { Board, scoreArea, BLACK, WHITE, EMPTY } from './rules.js';
+import { PuctSearch, boardCells, deadStones } from './puct.js';
+import { BLACK } from './rules.js';
 
 const MODEL_URL = new URL('../models/kata9x9-b18c384nbt.onnx', import.meta.url).href;
 const MODEL_BYTES = 29650096;             // 無法從標頭得知檔案大小時用來顯示進度
@@ -27,7 +27,6 @@ const CACHE_PREFIX = 'go9-1142927-model';
 const CACHE_NAME = `${CACHE_PREFIX}-v1`;  // 換模型時改版本號，舊的快取會被刪除
 const BATCH = { webgpu: 16, wasm: 8 };    // 每批推論的盤面數
 const MAX_VISITS = { webgpu: 800, wasm: 400 };
-const DEAD_THRESHOLD = 0.6;               // ownership 絕對值超過這個值才算確定歸屬
 const PROGRESS_MS = 150;
 
 let loading = null;   // 載入模型的 Promise（只載入一次）
@@ -230,45 +229,6 @@ async function runBatch(requests) {
   });
 }
 
-/* ---------------- 終局判斷 ---------------- */
-
-/** 依 ownership（+1 必屬黑）找出死子：整串棋的平均歸屬確定（> 0.6）屬於對方 */
-function deadStones(cells, ownBlack) {
-  const seen = new Uint8Array(AREA);
-  const dead = [];
-  for (let p = 0; p < AREA; p++) {
-    const color = cells[p];
-    if (color === EMPTY || seen[p]) continue;
-    const chain = [p];
-    seen[p] = 1;
-    let sum = 0;
-    for (let i = 0; i < chain.length; i++) {
-      const q = chain[i];
-      sum += ownBlack[q];
-      const x = q % 9;
-      for (const n of [q - 9, q + 9, x > 0 ? q - 1 : -1, x < 8 ? q + 1 : -1]) {
-        if (n >= 0 && n < AREA && !seen[n] && cells[n] === color) {
-          seen[n] = 1;
-          chain.push(n);
-        }
-      }
-    }
-    const avg = sum / chain.length;
-    if ((color === BLACK && avg < -DEAD_THRESHOLD) || (color === WHITE && avg > DEAD_THRESHOLD)) dead.push(...chain);
-  }
-  return dead;
-}
-
-/** 依 ownership 判定死子後數子：輪到下的一方領先幾目（與遊戲的計分完全相同） */
-function ownershipLead(state, ownBlack) {
-  const cells = boardCells(state.board);
-  const board = new Board(9);
-  board.cells.set(cells);
-  const s = scoreArea(board, deadStones(cells, ownBlack), state.komi);
-  const blackLead = s.black.total - s.white.total;
-  return state.pla === BLACK ? blackLead : -blackLead;
-}
-
 /* ---------------- 訊息處理 ---------------- */
 
 async function think({ id, moves, komi, timeMs }) {
@@ -302,21 +262,21 @@ async function think({ id, moves, komi, timeMs }) {
   });
   if (current.stopped) return;
   job = null;
-  const summary = snapshot();
-  const state = search.root.state;
-  const decision = search.decide(ownershipLead(state, summary.ownership));
   post({
     type: 'result',
     id,
-    ...summary,
-    ...decision,
+    ...snapshot(),
+    ...search.decide(),
     nnEvals: stats.evals - evalsBefore,
     nnMs: stats.ms - msBefore,
   });
 }
 
+/** 終局判定死子：用去掉結尾停一手的盤面（剛停一手時網路會以「盤上的子都算活」來預測） */
 async function ownership({ id, moves, komi }) {
-  const state = NnState.fromMoves(moves, komi);
+  let k = moves.length;
+  while (k > 0 && moves[k - 1] < 0) k--;
+  const state = NnState.fromMoves(moves.slice(0, k), komi);
   const [r] = await evaluate([{ state, syms: [0, 1, 2, 3, 4, 5, 6, 7] }]);
   const ownBlack = r.ownership.map((o) => (state.pla === BLACK ? o : -o));
   post({ type: 'result', id, ownership: ownBlack, dead: deadStones(boardCells(state.board), ownBlack) });

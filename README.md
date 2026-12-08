@@ -94,7 +94,7 @@
   - 輸入特徵（`nn-features.js`、`kata-board.js`）照 KataGo 的 `nninputs.cpp`（fillRowV7）與 python 的 `board.py` 逐行移植：22 個平面特徵（棋子、氣數、劫與全局同形禁止點、最近 5 手、征子、Benson 活棋範圍）加上 19 個全域特徵（停一手紀錄、貼目、規則、貼目奇偶）。規則設定為中國規則數子法、貼目 7、禁止自殺、全局同形禁止
   - 搜尋（`puct.js`）：AlphaZero 式 PUCT，policy 當先驗，value 加上一小項領先目數當評估，不跑隨機模擬；沒走過的子節點用 FPU，cpuct 隨訪問數緩慢增加（同 KataGo）。以 virtual loss 一次送出 8 個（WASM）或 16 個（WebGPU）盤面批次推論；根節點用 8 種對稱的平均，其他節點隨機用一種對稱；下一手延用對應的子樹
   - 每手 visits 上限 WebGPU 800、WASM 400，另有時間上限（預設 4 秒，設定中可調 1～10 秒），第一名已不可能被追上時提早結束。裝置太慢時 visits 會自動變少，最少也會用根節點 8 種對稱平均的 policy 決定，不會退回 MCTS 版
-  - 停一手：對手停一手，而且依 ownership 判定死子後數子已經贏了，就跟著停一手；policy 最高的點是停一手時也停一手（對手已停一手而自己落後時例外，避免直接輸棋）
+  - 停一手：對手停一手，而且依 ownership 判定死子後數子已經贏了，就跟著停一手；policy 最高的點是停一手時也停一手。但依 ownership 數子沒有贏時一律不停（改下最好的非停一手），避免停一手就直接輸棋。搜尋樹裡雙方連續停一手的終局節點，也用同樣的方式數子，和實際終局的計分完全一致
   - 認輸：勝率連續 3 手低於 3% 時主動認輸
   - 點死子：終局直接用 ownership 判定，整串棋的平均歸屬絕對值大於 0.6 且屬於對方的才標為死子，不需要手動點
   - 思考時顯示 AI 勝率、目前領先目數與 visits 進度；可開關的「AI 視角」以漸層色顯示 ownership 地盤預測，並標出前 3 個候選點與各自的機率；對局結束後顯示勝率曲線，並標出你的敗著（讓 AI 勝率跳升最多的幾手）
@@ -203,7 +203,7 @@ KataGo 的原始模型（`.bin.gz`）以 `tools/katago_to_onnx.py` 照 KataGo �
 - **動畫**（`tween.js`）：所有補間共用一個 requestAnimationFrame 迴圈，每個補間回傳 Promise，方便以 async/await 串接；關閉動畫時直接跳到終點
 - **電腦對手**（`ai.js`）：隨機對局使用外圍多一圈的快速棋盤，計算鄰點時不必判斷邊界；以隨機對局估計每點歸屬，用來判斷何時停一手和哪些棋子是死子
 - **Web Worker**（`ai-client.js`、`ai-worker.js`）：Worker 以 ES Module 形式載入，每 40ms 一段搜尋，每 120ms 回報一次進度（勝率、前 3 個候選點、地盤預測）；換手時延用搜尋樹，悔棋或開新局時會先停止思考
-- **神經網路**（`nn-worker.js`、`puct.js`、`nn-features.js`、`kata-board.js`）：模型以 `fetch` 串流下載並回報進度，存進 Cache API（換模型時改快取版本號，舊快取自動刪除）；快取的檔案損毀時會刪除後重新下載。所有推論排隊依序執行，WebGPU 固定批次大小以免每種大小都重新編譯。輸出照 KataGo 的 `nneval.cpp` 後處理：policy 只在合法手上做 softmax、勝率由勝／負 logit 計算（這套規則不會有無勝負）、領先目數乘以 20、ownership 取 tanh。特徵編碼若有錯，AI 只會默默變弱、不會出現錯誤訊息，所以先以 Python 版和 KataGo 引擎比對，再讓 JS 版逐一對照 Python 版
+- **神經網路**（`nn-worker.js`、`puct.js`、`nn-features.js`、`kata-board.js`）：模型以 `fetch` 串流下載並回報進度，存進 Cache API（換模型時改快取版本號，舊快取自動刪除）；快取的檔案損毀時會刪除後重新下載。所有推論排隊依序執行，WebGPU 固定批次大小以免每種大小都重新編譯。輸出照 KataGo 的 `nneval.cpp` 後處理：policy 只在合法手上做 softmax、勝率由勝／負 logit 計算（這套規則不會有無勝負）、領先目數乘以 20、ownership 取 tanh。實測發現網路的 ownership 會受停一手紀錄影響：剛好停一手、輪到死子的主人下時，網路會以「盤上的子都算活」（Tromp-Taylor）來預測，例如黑地裡的白死子會被判成白的。所以判定死子、決定要不要停一手時，一律用去掉結尾停一手的盤面評估。特徵編碼若有錯，AI 只會默默變弱、不會出現錯誤訊息，所以先以 Python 版和 KataGo 引擎比對，再讓 JS 版逐一對照 Python 版
 - **音訊**（`audio.js`）：音效與音樂分別經過各自的音量節點與共用的殘響（以程式產生脈衝響應），最後經過壓縮器輸出；背景音樂以預先排程（look-ahead scheduling）對齊音訊時鐘，循環時不會有接縫；分頁切到背景時暫停音訊
 - **瀏覽器支援**：Chrome、Edge、Firefox 最新版；1366×768 以上的桌機螢幕與手機直向／橫向
 

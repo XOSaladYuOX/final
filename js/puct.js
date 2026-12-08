@@ -8,10 +8,13 @@
  *  - 批次：用 virtual loss 一次挑出多個葉節點，一起送進神經網路
  *  - 根節點用 8 種對稱的平均評估（policy 更穩定），其他節點隨機挑一種對稱
  *  - 樹重用：下一手時，沿著實際下的棋往下找，延用對應的子樹
- *  - 雙方連續停一手的節點是終局：直接數子（棋盤上的子都算活），不用神經網路
+ *  - 雙方連續停一手的節點是終局：依 ownership 判定死子後數子（和實際終局的計分方式相同）。
+ *    注意：剛好停一手、輪到死子的主人下時，網路會以「盤上的子都算活」來預測 ownership，
+ *    所以判定一律用「停一手之前」的盤面（結尾的停一手全部去掉）
  */
 import { NnState, AREA, PASS_POS } from './nn-features.js';
 import { BLACK, WHITE, EMPTY, PASS_LOC, posToLoc } from './kata-board.js';
+import { Board, scoreArea } from './rules.js';
 
 const CPUCT = 1.0;
 const CPUCT_LOG = 0.45;
@@ -20,6 +23,7 @@ const FPU_REDUCTION = 0.2;
 const ROOT_FPU_REDUCTION = 0.1;
 const SCORE_UTILITY = 0.15;   // 領先目數佔效用的比重
 const SCORE_SCALE = 6;        // 領先目數的換算尺度（atan）
+const DEAD_THRESHOLD = 0.6;   // ownership 絕對值超過這個值才算確定歸屬
 const ALL_SYMMETRIES = [0, 1, 2, 3, 4, 5, 6, 7];
 
 /** 輪到下的一方的效用：勝率 [-1, 1] 加上一小項領先目數 */
@@ -27,38 +31,53 @@ function utility(winrate, lead) {
   return 2 * winrate - 1 + SCORE_UTILITY * (2 / Math.PI) * Math.atan(lead / SCORE_SCALE);
 }
 
-/** 終局（雙方連續停一手）的數子結果：盤上的子都算活，空地只接觸一種顏色才算地 */
-function terminalEval(state) {
-  const cells = boardCells(state.board);
+/** 去掉結尾連續的停一手 */
+function withoutTrailingPasses(moves) {
+  let k = moves.length;
+  while (k > 0 && moves[k - 1] < 0) k--;
+  return moves.slice(0, k);
+}
+
+/** 神經網路的 ownership（輪到下的一方的視角）換成黑方視角 */
+function blackOwnership(ownership, pla) {
+  return pla === BLACK ? ownership : ownership.map((o) => -o);
+}
+
+/** 依 ownership（+1 必屬黑）找出死子：整串棋的平均歸屬確定（> 0.6）屬於對方 */
+export function deadStones(cells, ownBlack) {
   const seen = new Uint8Array(AREA);
-  let diff = 0; // 黑減白
+  const dead = [];
   for (let p = 0; p < AREA; p++) {
-    if (cells[p] === BLACK) diff++;
-    else if (cells[p] === WHITE) diff--;
-    else if (!seen[p]) {
-      const region = [p];
-      seen[p] = 1;
-      let touches = 0;
-      for (let i = 0; i < region.length; i++) {
-        const q = region[i];
-        const x = q % 9;
-        const near = [q - 9, q + 9, x > 0 ? q - 1 : -1, x < 8 ? q + 1 : -1];
-        for (const n of near) {
-          if (n < 0 || n >= AREA) continue;
-          if (cells[n] === EMPTY) {
-            if (!seen[n]) {
-              seen[n] = 1;
-              region.push(n);
-            }
-          } else touches |= cells[n];
+    const color = cells[p];
+    if (color === EMPTY || seen[p]) continue;
+    const chain = [p];
+    seen[p] = 1;
+    let sum = 0;
+    for (let i = 0; i < chain.length; i++) {
+      const q = chain[i];
+      sum += ownBlack[q];
+      const x = q % 9;
+      for (const n of [q - 9, q + 9, x > 0 ? q - 1 : -1, x < 8 ? q + 1 : -1]) {
+        if (n >= 0 && n < AREA && !seen[n] && cells[n] === color) {
+          seen[n] = 1;
+          chain.push(n);
         }
       }
-      if (touches === BLACK) diff += region.length;
-      else if (touches === WHITE) diff -= region.length;
     }
+    const avg = sum / chain.length;
+    if ((color === BLACK && avg < -DEAD_THRESHOLD) || (color === WHITE && avg > DEAD_THRESHOLD)) dead.push(...chain);
   }
-  const lead = (state.pla === BLACK ? 1 : -1) * (diff - state.komi);
-  return { winrate: lead > 0 ? 1 : lead < 0 ? 0 : 0.5, lead };
+  return dead;
+}
+
+/** 依 ownership 判定死子後數子（與遊戲的計分完全相同）：輪到下的一方領先幾目 */
+export function areaLead(state, ownBlack) {
+  const cells = boardCells(state.board);
+  const board = new Board(9);
+  board.cells.set(cells);
+  const s = scoreArea(board, deadStones(cells, ownBlack), state.komi);
+  const blackLead = s.black.total - s.white.total;
+  return state.pla === BLACK ? blackLead : -blackLead;
 }
 
 /** KataBoard → 81 格的顏色陣列（索引 y*9+x，與規則引擎相同） */
@@ -77,6 +96,7 @@ class Node {
     this.children = null;    // 展開後依先驗由高到低排序
     this.eval = null;        // 神經網路評估（輪到下的一方的視角）
     this.terminal = null;    // 終局節點的數子結果
+    this.judge = null;       // 根節點在對手停一手後：去掉停一手的盤面的 ownership（黑方視角）
     this.n = 0;
     this.virtual = 0;
     this.pending = false;    // 已排進這一批的神經網路評估
@@ -127,12 +147,24 @@ export class PuctSearch {
     this.komi = komi;
   }
 
-  /** 根節點：用 8 種對稱的平均評估，並以它重新設定子節點的先驗（延用的子樹保留統計） */
+  /**
+   * 根節點：用 8 種對稱的平均評估，並以它重新設定子節點的先驗（延用的子樹保留統計）。
+   * 對手剛停一手時，另外評估去掉停一手的盤面，作為判定死子的依據
+   */
   async prepareRoot() {
     const root = this.root;
-    if (root.symmetric || root.state.isOver) return;
-    const [result] = await this.evaluate([{ state: root.state, syms: ALL_SYMMETRIES }]);
+    if (root.state.isOver) return;
+    const requests = [];
+    if (!root.symmetric) requests.push({ state: root.state, syms: ALL_SYMMETRIES });
+    const judged = root.state.passes > 0 && !root.judge
+      ? NnState.fromMoves(withoutTrailingPasses(this.rootMoves), this.komi) : null;
+    if (judged) requests.push({ state: judged, syms: ALL_SYMMETRIES });
+    if (!requests.length) return;
+    const results = await this.evaluate(requests);
     if (root !== this.root) return;
+    if (judged) root.judge = blackOwnership(results.pop().ownership, judged.pla);
+    if (root.symmetric) return;
+    const [result] = results;
     root.symmetric = true;
     const first = !root.eval;
     root.eval = result;
@@ -143,6 +175,13 @@ export class PuctSearch {
       for (const c of root.children) c.prior = result.policy[c.move];
       root.children.sort((a, b) => b.prior - a.prior);
     }
+  }
+
+  /** 判定死子用的 ownership（黑方視角）：往上找到沒有停一手的盤面，用它的評估 */
+  #judgement(node) {
+    let a = node;
+    while (a.state.passes > 0 && a.parent) a = a.parent;
+    return a.state.passes > 0 ? a.judge : blackOwnership(a.eval.ownership, a.state.pla);
   }
 
   #expand(node) {
@@ -209,7 +248,10 @@ export class PuctSearch {
       if (!child) break;
       if (!child.state) {
         child.state = node.state.play(child.move === PASS_POS ? PASS_LOC : posToLoc(child.move));
-        if (child.state.isOver) child.terminal = terminalEval(child.state);
+        if (child.state.isOver) {
+          const lead = areaLead(child.state, this.#judgement(node));
+          child.terminal = { winrate: lead > 0 ? 1 : lead < 0 ? 0 : 0.5, lead };
+        }
       }
       child.virtual++;
       path.push(child);
@@ -299,12 +341,9 @@ export class PuctSearch {
   /** 根節點的整體評估（輪到下的一方的視角）與候選手 */
   summary(count = 3) {
     const root = this.root;
-    const pla = root.state.pla;
     const n = Math.max(1, root.n);
     const visits = (root.children ?? []).reduce((s, c) => s + c.n, 0);
-    const own = root.eval?.ownership;
-    const ownership = new Float32Array(AREA);
-    if (own) for (let p = 0; p < AREA; p++) ownership[p] = pla === BLACK ? own[p] : -own[p];
+    const ownership = root.eval ? this.#judgement(root) : new Float32Array(AREA);
     const ranked = (root.children ?? []).slice().sort((a, b) => b.n - a.n || b.prior - a.prior);
     return {
       visits,
@@ -321,33 +360,33 @@ export class PuctSearch {
   }
 
   /**
-   * 決定這一手（-1 為停一手）：訪問數最多的子節點；完全沒有搜尋時用 policy 最高的點
-   * @param {number} ownershipLead 依 ownership 判定死子後的數子結果（輪到下的一方領先的目數）
+   * 決定這一手（-1 為停一手）：訪問數最多的子節點；完全沒有搜尋時用 policy 最高的點。
+   * 停一手的條件：對手停一手後自己依 ownership 數子已經贏了，或 policy／搜尋最高的是停一手；
+   * 但數子沒有贏時一律不停（改下最好的非停一手），避免停一手就輸掉
    */
-  decide(ownershipLead) {
+  decide() {
     const root = this.root;
     const children = root.children ?? [];
-    const lastPass = root.state.passes > 0;
-    const policyTop = children[0];
-    const best = children.reduce((a, c) => (!a || c.n > a.n || (c.n === a.n && c.prior > a.prior) ? c : a), null);
+    const most = (list) => list.reduce((a, c) => (!a || c.n > a.n || (c.n === a.n && c.prior > a.prior) ? c : a), null);
+    const best = most(children);
     let move = best ? best.move : PASS_POS;
     let reason = 'search';
-    if (lastPass && ownershipLead > 0) {
+    if (!root.eval) return { move: -1, reason, ownershipLead: 0 };
+    const lead = areaLead(root.state, this.#judgement(root));
+    if (root.state.passes > 0 && lead > 0) {
       move = PASS_POS;
       reason = 'opponent-passed-winning';
-    } else if (policyTop && policyTop.move === PASS_POS) {
+    } else if (children[0]?.move === PASS_POS) {
       move = PASS_POS;
       reason = 'policy-pass';
     }
-    // 對手已停一手而自己數子落後時，停一手就直接輸了：改下最好的非停一手
-    if (move === PASS_POS && lastPass && ownershipLead <= 0) {
-      const alt = children.filter((c) => c.move !== PASS_POS)
-        .reduce((a, c) => (!a || c.n > a.n || (c.n === a.n && c.prior > a.prior) ? c : a), null);
+    if (move === PASS_POS && lead <= 0) {
+      const alt = most(children.filter((c) => c.move !== PASS_POS));
       if (alt) {
         move = alt.move;
         reason = 'avoid-losing-pass';
       }
     }
-    return { move: move === PASS_POS ? -1 : move, reason };
+    return { move: move === PASS_POS ? -1 : move, reason, ownershipLead: lead };
   }
 }

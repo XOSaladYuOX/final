@@ -32,6 +32,9 @@
     tr.win td:nth-child(3) { color: #8ef0b0; }
     tr.loss td:nth-child(3) { color: #ff9a90; }
     .muted { color: #77716a; }
+    details { max-width: 760px; margin: 6px 0; }
+    summary { cursor: pointer; color: #9f998e; }
+    .record { font-family: ui-monospace, Consolas, monospace; font-size: .8rem; color: #c9c2b5; word-break: break-word; }
   </style>
 </head>
 <body>
@@ -51,10 +54,13 @@
     <tbody id="games"></tbody>
   </table>
 
+  <h2>棋譜（變態的著手附上勝率；停一手附上原因；輸的局自動展開）</h2>
+  <div id="records"></div>
+
   <script type="module">
     import { WorkerAi } from '../js/ai-client.js';
     import { Game, PASS } from '../js/game.js';
-    import { BLACK, WHITE } from '../js/rules.js';
+    import { BLACK, WHITE, toCoord } from '../js/rules.js';
 
     const params = new URLSearchParams(location.search);
     const GAMES = Number(params.get('games') || 10);
@@ -103,10 +109,13 @@
       const nnColor = index % 2 === 0 ? BLACK : WHITE;
       const stats = { thinks: 0, ms: 0, visits: 0, evals: 0, evalMs: 0 };
       const lowStreak = [];
+      const record = [];
+      let illegal = 0;
       let resigned = null;
       while (game.phase === 'playing' && game.moveNumber < MAX_MOVES) {
         const moves = game.moves.map((m) => m.point);
         let move;
+        let note = '';
         if (game.toPlay === nnColor) {
           const r = await nn.think({ moves, komi: game.komi, timeMs: SECS * 1000 });
           stats.thinks++;
@@ -117,15 +126,23 @@
           // 與遊戲相同：勝率連續 3 手低於 3% 就認輸
           lowStreak.push(r.winrate < 0.03);
           move = lowStreak.slice(-3).length === 3 && lowStreak.slice(-3).every(Boolean) ? 'resign' : r.move;
+          note = `(${Math.round(r.winrate * 100)}%${move === PASS ? ` ${r.reason} 數子${r.ownershipLead > 0 ? '+' : ''}${r.ownershipLead}` : ''})`;
         } else {
           move = (await hard.think({ moves, komi: game.komi, timeMs: HARD_SECS * 1000 })).move;
         }
+        const color = game.toPlay === BLACK ? 'B' : 'W';
         if (move === 'resign') {
+          record.push(`${color} 認輸`);
           resigned = game.toPlay;
           break;
         }
         // 規則引擎不接受的著手（理論上不會發生）當作停一手
-        if (move === PASS || !game.play(move).ok) game.pass();
+        const ok = move !== PASS && game.play(move).ok;
+        if (!ok) {
+          if (move !== PASS) illegal++;
+          game.pass();
+        }
+        record.push(`${color} ${move === PASS ? 'pass' : toCoord(move, 9)}${ok || move === PASS ? '' : '(不合法→pass)'}${note}`);
         row.children[3].textContent = game.moveNumber;
       }
       let winner;
@@ -142,17 +159,25 @@
         winner = score.winner;
         detail = winner === 0 ? '和局' : `${winner === BLACK ? 'B' : 'W'}+${score.margin}`;
       }
-      return { win: winner === nnColor, detail, nnColor, moves: game.moveNumber, ...stats };
+      return { win: winner === nnColor, detail, nnColor, moves: game.moveNumber, record, illegal, ...stats };
     }
 
     let wins = 0;
+    const results = [];
     const total = { thinks: 0, ms: 0, visits: 0, evals: 0, evalMs: 0 };
     for (let i = 0; i < GAMES; i++) {
       const tr = document.createElement('tr');
       tr.innerHTML = `<td>${i + 1}</td><td>${i % 2 === 0 ? '黑' : '白'}</td><td class="muted">對局中…</td><td>0</td><td></td><td></td>`;
       $('games').append(tr);
       const r = await playGame(i, tr);
+      results.push({ win: r.win, detail: r.detail, nnColor: r.nnColor === BLACK ? 'B' : 'W', illegal: r.illegal, record: r.record });
       if (r.win) wins++;
+      const details = document.createElement('details');
+      details.open = !r.win;
+      details.innerHTML = '<summary></summary><p class="record"></p>';
+      details.querySelector('summary').textContent = `第 ${i + 1} 局：${r.win ? '變態勝' : '變態敗'}・${r.detail}・${r.moves} 手${r.illegal ? `・不合法著手 ${r.illegal} 次` : ''}`;
+      details.querySelector('.record').textContent = r.record.map((m, k) => `${k + 1}.${m}`).join(' ');
+      $('records').append(details);
       for (const k of Object.keys(total)) total[k] += r[k];
       tr.className = r.win ? 'win' : 'loss';
       tr.children[2].className = '';
@@ -168,6 +193,7 @@
     window.__nnBenchDone = {
       wins, games: GAMES, backend: info.backend, loadMs: info.loadMs, cached: info.cached,
       thinkMs: total.ms / total.thinks, visits: total.visits / total.thinks, evalsPerSec: total.evals / (total.evalMs / 1000),
+      results,
     };
   </script>
 </body>
