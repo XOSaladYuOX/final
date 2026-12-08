@@ -154,6 +154,10 @@ export class UI {
     document.querySelectorAll('[data-volume]').forEach((input) => {
       input.addEventListener('input', () => onSetting(input.dataset.volume, Number(input.value) / 100));
     });
+    // 對電腦的難度與執子（執子以 BLACK / WHITE 數值儲存）
+    document.querySelectorAll('.segmented input').forEach((input) => {
+      input.addEventListener('change', () => onSetting(input.name, input.name === 'aiHuman' ? Number(input.value) : input.value));
+    });
 
     createDiagramDefs();
     document.querySelectorAll('[data-diagram]').forEach((holder) => {
@@ -292,8 +296,13 @@ export class UI {
     this.el.statLast.textContent = last;
   }
 
-  setStatus(text) {
+  /** 狀態列文字；thinking 為正在思考的電腦一方，會顯示旋轉圈並讓它的名牌閃爍 */
+  setStatus(text, thinking = null) {
     this.el.status.textContent = text;
+    this.el.status.classList.toggle('thinking', thinking !== null);
+    document.querySelectorAll('.player').forEach((el) => {
+      el.classList.toggle('thinking', el.dataset.color === COLOR_KEY[thinking]);
+    });
   }
 
   /** 依對局階段切換按鈕組與可用狀態 */
@@ -312,6 +321,9 @@ export class UI {
   fillSettings(settings) {
     document.querySelectorAll('[data-setting]').forEach((input) => {
       input.checked = Boolean(settings[input.dataset.setting]);
+    });
+    document.querySelectorAll('.segmented input').forEach((input) => {
+      input.checked = String(settings[input.name]) === input.value;
     });
     this.setKomi(settings.komi);
   }

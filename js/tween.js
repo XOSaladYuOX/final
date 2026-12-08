@@ -59,8 +59,3 @@ export function tween({ from = 0, to = 1, duration = 300, delay = 0, easing = ea
     }
   });
 }
-
-/** 以動畫時鐘等待指定毫秒（關閉動畫時立即結束） */
-export function wait(ms) {
-  return tween({ duration: ms });
-}

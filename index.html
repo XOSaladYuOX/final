@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>1142927-FinalTerm 九路圍棋</title>
-  <meta name="description" content="1142927-FinalTerm 九路圍棋：可雙人對戰的 9×9 圍棋網頁遊戲，中國規則數子法計分。">
+  <meta name="description" content="1142927-FinalTerm 九路圍棋：可雙人對戰或對電腦的 9×9 圍棋網頁遊戲，中國規則數子法計分。">
   <meta name="theme-color" content="#0b0d12">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23e3b365'/%3E%3Ccircle cx='25' cy='27' r='15' fill='%23151515'/%3E%3Ccircle cx='41' cy='39' r='15' fill='%23f7f2e7' stroke='%23c9bea8'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="css/style.css">
@@ -85,6 +85,7 @@
       </div>
       <div class="actions" id="actions-score" hidden>
         <button class="btn primary" type="button" data-action="score-confirm">確認計分</button>
+        <button class="btn" type="button" data-action="score-auto">自動判斷死子</button>
         <button class="btn" type="button" data-action="score-resume">繼續對局</button>
       </div>
 
@@ -100,7 +101,8 @@
       <p class="subtitle">方寸之間・黑白相映</p>
       <div class="menu-buttons">
         <button class="btn big" type="button" data-action="continue" id="menu-continue" hidden>繼續對局</button>
-        <button class="btn big primary" type="button" data-action="start-pvp">雙人對戰</button>
+        <button class="btn big primary" type="button" data-action="open-ai">對電腦</button>
+        <button class="btn big" type="button" data-action="start-pvp">雙人對戰</button>
         <button class="btn big" type="button" data-action="open-settings">設定</button>
         <button class="btn big" type="button" data-action="open-rules">規則說明</button>
       </div>
@@ -128,6 +130,31 @@
         <button class="btn big" type="button" data-action="open-settings">設定</button>
         <button class="btn big" type="button" data-action="open-rules">規則說明</button>
         <button class="btn big" type="button" data-action="to-menu">回主選單</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 對電腦：選擇難度與執子顏色 -->
+  <div class="modal" id="modal-ai" role="dialog" aria-modal="true" aria-labelledby="ai-title">
+    <div class="modal-card glass narrow">
+      <header class="modal-head"><h2 id="ai-title">對電腦</h2><button class="icon-btn" type="button" data-close aria-label="關閉">✕</button></header>
+      <fieldset class="choice">
+        <legend>難度</legend>
+        <div class="segmented">
+          <label><input type="radio" name="aiLevel" value="easy"><span><b>簡單</b><small>隨機落子・適合入門</small></span></label>
+          <label><input type="radio" name="aiLevel" value="normal"><span><b>普通</b><small>會提子救子・推演勝率</small></span></label>
+        </div>
+      </fieldset>
+      <fieldset class="choice">
+        <legend>執子</legend>
+        <div class="segmented">
+          <label><input type="radio" name="aiHuman" value="1"><span><i class="stone-black" aria-hidden="true"></i><b>執黑</b><small>先手</small></span></label>
+          <label><input type="radio" name="aiHuman" value="2"><span><i class="stone-white" aria-hidden="true"></i><b>執白</b><small>後手・得貼目</small></span></label>
+        </div>
+      </fieldset>
+      <div class="modal-actions">
+        <button class="btn" type="button" data-close>取消</button>
+        <button class="btn primary" type="button" data-action="start-ai">開始對局</button>
       </div>
     </div>
   </div>
@@ -223,7 +250,7 @@
         </section>
         <section class="rule">
           <h3><span class="rule-no">六</span>終局與計分（數子法）</h3>
-          <p>雙方<strong>連續停一手</strong>時對局結束。接著點選盤上已無法活的<strong>死子</strong>，確認後計分：</p>
+          <p>雙方<strong>連續停一手</strong>時對局結束。接著點選盤上已無法活的<strong>死子</strong>（可按「自動判斷死子」由電腦先標記），確認後計分：</p>
           <p class="formula">得分 ＝ 盤上活子數 ＋ 圍住的空點（地）</p>
           <p>只被同一色包圍的空點才算地；同時接觸黑白兩色的空點不屬於任何一方。因為黑方先下佔便宜，白方另外加上<strong>貼目</strong>（預設 7 目，可在設定調整）。分數高的一方獲勝；也可以隨時認輸。</p>
           <div class="figures">
@@ -241,6 +268,7 @@
             <li><kbd>N</kbd> 新局</li>
             <li><kbd>Esc</kbd>／<kbd>右鍵</kbd> 開啟選單</li>
           </ul>
+          <p>對電腦時可選「簡單」或「普通」難度與執黑／執白；悔棋會連同電腦的應手一起撤回。</p>
         </section>
       </div>
     </div>

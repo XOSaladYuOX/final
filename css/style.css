@@ -223,8 +223,19 @@ body[data-turn="white"] .player[data-color="black"] { opacity: 0.6; }
   display: flex; align-items: center; gap: 8px;
 }
 
+/* 電腦思考中：狀態列前的旋轉圈，電腦那一方的名牌呼吸閃爍 */
+.status.thinking::before {
+  content: ""; flex: none;
+  width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid rgba(230, 192, 123, 0.25); border-top-color: var(--gold);
+  animation: spin 0.8s linear infinite;
+}
+.player.thinking .player-name { animation: breathe 1.2s ease-in-out infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
 .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .actions[hidden] { display: none; }
+#actions-score .primary { grid-column: 1 / -1; }
 .shortcuts { margin: 0; font-size: 0.72rem; color: var(--muted); text-align: center; }
 
 /* ---------------- 全螢幕覆蓋層（主選單） ---------------- */
@@ -354,6 +365,33 @@ input[type="range"] { width: 100%; accent-color: var(--gold); cursor: pointer; }
 .switch input:checked + i { background: linear-gradient(135deg, #e9c27e, #c48f4c); }
 .switch input:checked + i::after { transform: translateX(20px); }
 .switch input:focus-visible + i { outline: 2px solid var(--gold); outline-offset: 2px; }
+
+/* 對電腦：難度與執子的分段選擇 */
+.choice { margin: 0 0 16px; padding: 0; border: 0; }
+.choice legend { margin-bottom: 8px; padding: 0; font-size: 0.8rem; color: var(--gold); letter-spacing: 0.2em; }
+.segmented { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.segmented label { position: relative; cursor: pointer; }
+.segmented input { position: absolute; opacity: 0; pointer-events: none; }
+.segmented span {
+  display: grid; justify-items: center; gap: 2px;
+  padding: 12px 8px; border-radius: 14px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  text-align: center;
+  transition: background 0.2s, border-color 0.2s, transform 0.2s var(--ease-back), box-shadow 0.2s;
+}
+.segmented label:hover span { background: rgba(255, 255, 255, 0.09); }
+.segmented b { font-size: 1.05rem; letter-spacing: 0.1em; }
+.segmented small { font-size: 0.74rem; color: var(--muted); }
+.segmented i { width: 22px; height: 22px; margin-bottom: 4px; }
+.segmented input:checked + span {
+  background: linear-gradient(160deg, rgba(230, 192, 123, 0.22), rgba(185, 133, 69, 0.12));
+  border-color: rgba(230, 192, 123, 0.7);
+  box-shadow: 0 6px 20px rgba(230, 170, 90, 0.15), inset 0 0 0 1px rgba(230, 192, 123, 0.25);
+  transform: translateY(-1px);
+}
+.segmented input:checked + span small { color: var(--gold-2); }
+.segmented input:focus-visible + span { outline: 2px solid var(--gold); outline-offset: 2px; }
 
 /* 規則說明 */
 .rules { display: grid; gap: 22px; }

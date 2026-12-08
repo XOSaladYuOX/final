@@ -412,6 +412,17 @@ export class AudioEngine {
     this.#bell(midiToFreq(scaleNote(15)), chordAt + 0.1, 0.12, 1.2);
   }
 
+  /** 落敗：五聲音階緩緩下行，最後落在低音的主音上 */
+  gameOver() {
+    if (!this.#sfxOn) return;
+    const t = this.ctx.currentTime + 0.02;
+    [7, 6, 4, 3, 1].forEach((deg, i) => {
+      this.#pluck(scaleNote(deg), t + i * 0.22, { gain: 0.3, t60: 2.4, bright: 0.35, pan: 0.3 - i * 0.15, bus: this.sfxBus });
+    });
+    this.#pluck(scaleNote(-5), t + 1.15, { gain: 0.36, t60: 3.2, bright: 0.25, bus: this.sfxBus });
+    this.#pluck(scaleNote(0), t + 1.17, { gain: 0.22, t60: 3, bright: 0.3, bus: this.sfxBus });
+  }
+
   /* ---------------------------------------------------------------- */
   /* 背景音樂                                                          */
   /* ---------------------------------------------------------------- */

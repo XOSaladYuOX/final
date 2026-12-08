@@ -8,6 +8,7 @@
  *  - 計時、點死子、終局結果
  *  - 第一次點擊後啟動音訊，並在各種動作時播放音效
  *  - 串接各種動畫，動畫播放期間鎖定輸入
+ *  - 對電腦模式：輪到電腦時顯示「思考中…」並在背景計算下一手
  */
 import { Game, PASS } from './game.js';
 import { BLACK, WHITE, EMPTY, opponent, stonesInAtari, toCoord } from './rules.js';
@@ -15,6 +16,7 @@ import { BoardRenderer, FxLayer } from './renderer.js';
 import { motion } from './tween.js';
 import { UI } from './ui.js';
 import { AudioEngine } from './audio.js';
+import { chooseMove, estimateDead } from './ai.js';
 
 const SETTINGS_KEY = 'go9-1142927:settings';
 const GAME_KEY = 'go9-1142927:game';
@@ -27,16 +29,25 @@ const DEFAULT_SETTINGS = {
   sfxVolume: 0.8,
   bgmMuted: false,
   sfxMuted: false,
+  aiLevel: 'normal',
+  aiHuman: BLACK,
   // 系統設定「減少動態效果」時預設關閉動畫
   motion: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
 };
 const AUDIO_KEYS = ['bgmVolume', 'sfxVolume', 'bgmMuted', 'sfxMuted'];
+const AI_LEVEL_NAME = { easy: '簡單', normal: '普通' };
+const AI_TIME = 450; // 電腦每手的推演時間（毫秒）
 const ILLEGAL_MESSAGE = {
   occupied: '這裡已經有棋子了',
   suicide: '禁止自殺：這手下了之後沒有氣，也提不到對方的子',
   ko: '劫：不能立即提回，請先在別處下一手',
   superko: '全局同形：這手會讓盤面回到之前出現過的局面',
 };
+
+/** 等待指定毫秒（不受動畫設定影響） */
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+}
 
 /** 讀取 localStorage 中的 JSON；不存在或格式錯誤時回傳 null */
 function readJSON(key) {
@@ -78,6 +89,8 @@ class App {
     this.busy = 0;                                       // 進行中的動畫數，> 0 時鎖定輸入
     this.pendingCaptures = { [BLACK]: 0, [WHITE]: 0 };  // 還在飛向計數器的提子粒子
     this.fxGeneration = 0;                               // 悔棋或新局後，舊的粒子回呼不再生效
+    this.thinking = false;                               // 電腦是否正在計算（避免重複開始）
+    this.aiToken = 0;                                    // 每次思考的編號，用來取消過時的計算
 
     this.#applyMotion();
     this.renderer.setOptions({ showCoords: this.settings.showCoords, atariWarning: this.settings.atariWarning });
@@ -99,7 +112,7 @@ class App {
     if (!saved?.game) return;
     try {
       this.game = Game.deserialize(saved.game);
-      this.mode = saved.mode ?? { type: 'pvp' };
+      this.mode = saved.mode?.type === 'ai' ? saved.mode : { type: 'pvp' };
     } catch {
       this.game = new Game({ komi: this.settings.komi });
     }
@@ -181,6 +194,11 @@ class App {
   #onAction(name) {
     switch (name) {
       case 'start-pvp': this.ui.closeAllModals(); this.#startGame({ type: 'pvp' }); break;
+      case 'open-ai': this.ui.openModal('modal-ai'); break;
+      case 'start-ai':
+        this.ui.closeAllModals();
+        this.#startGame({ type: 'ai', level: this.settings.aiLevel, human: this.settings.aiHuman });
+        break;
       case 'continue': this.#enterGame(); break;
       case 'menu': this.ui.openModal('modal-pause'); break;
       case 'pass': this.#humanPass(); break;
@@ -188,6 +206,7 @@ class App {
       case 'resign': this.#resign(); break;
       case 'new-game': this.#confirmNewGame(); break;
       case 'score-confirm': this.#confirmScore(); break;
+      case 'score-auto': this.#autoDead(); break;
       case 'score-resume': this.#resumePlay(); break;
       case 'open-settings': this.ui.openModal('modal-settings'); break;
       case 'open-rules': this.ui.openModal('modal-rules'); break;
@@ -267,7 +286,12 @@ class App {
 
   /** 輪到的是不是人類玩家 */
   #isHumanTurn() {
-    return this.mode.type === 'pvp';
+    return this.mode.type === 'pvp' || this.game.toPlay === this.mode.human;
+  }
+
+  /** 對電腦模式中，是否輪到電腦下 */
+  #isAiTurn() {
+    return this.mode.type === 'ai' && this.game.phase === 'playing' && this.game.toPlay !== this.mode.human;
   }
 
   #updateHover(point) {
@@ -322,7 +346,33 @@ class App {
   /* ---------------------------------------------------------------- */
 
   #names() {
-    return { [BLACK]: '黑方', [WHITE]: '白方' };
+    if (this.mode.type !== 'ai') return { [BLACK]: '黑方', [WHITE]: '白方' };
+    const { human, level } = this.mode;
+    return { [human]: '你', [opponent(human)]: `電腦・${AI_LEVEL_NAME[level]}` };
+  }
+
+  /** 輪到電腦：計算下一手，並至少等待 0.4～0.8 秒再落子；悔棋、新局或回主選單時取消 */
+  async #aiTurn() {
+    if (this.thinking || this.screen !== 'game' || !this.#isAiTurn()) return;
+    const token = ++this.aiToken;
+    const cancelled = () => token !== this.aiToken;
+    this.thinking = true;
+    const started = performance.now();
+    const minDelay = 400 + Math.random() * 400;
+    const move = await chooseMove(this.game, this.mode.level, { timeLimit: AI_TIME, isCancelled: cancelled });
+    await sleep(minDelay - (performance.now() - started));
+    // 對話框開著或動畫還在播放時，等它們結束再下
+    while (!cancelled() && !this.#inputReady()) await sleep(120);
+    if (cancelled()) return;
+    this.thinking = false;
+    if (move === PASS) this.#pass();
+    else await this.#play(move);
+  }
+
+  /** 取消電腦正在進行的思考 */
+  #cancelAi() {
+    this.aiToken++;
+    this.thinking = false;
   }
 
   async #play(point) {
@@ -376,33 +426,58 @@ class App {
     this.#afterMove();
   }
 
-  /** 落子或停一手之後：更新畫面、存檔、檢查是否終局 */
+  /** 落子或停一手之後：更新畫面、存檔、檢查是否終局，輪到電腦時讓它思考 */
   #afterMove() {
+    const scoring = this.game.phase === 'scoring';
+    // 對電腦時由電腦先判斷死子，玩家可再點擊修正
+    if (scoring && this.mode.type === 'ai') this.game.setDead(estimateDead(this.game));
     this.#syncAll();
     this.#save();
-    if (this.game.phase === 'scoring') {
-      this.ui.toast('雙方連續停一手，對局結束：請點擊棋串標記死子');
+    if (scoring) {
+      this.ui.toast(this.mode.type === 'ai'
+        ? '雙方連續停一手：已自動標記死子，可點擊棋串修正後確認計分'
+        : '雙方連續停一手，對局結束：請點擊棋串標記死子');
       this.#locked(this.renderer.revealTerritory());
     }
+    this.#aiTurn();
   }
 
   #undo() {
     if (!this.#inputReady()) return;
-    if (!this.game.undo()) {
+    const g = this.game;
+    const resigned = g.result?.reason === 'resign';
+    if (!this.#canUndo() || !g.undo()) {
       this.ui.toast('沒有可以悔的棋');
       return;
+    }
+    if (this.mode.type === 'ai') {
+      // 對電腦時連同電腦的應手一起撤回，直到再次輪到玩家（撤銷認輸則只撤銷認輸）
+      this.#cancelAi();
+      while (!resigned && g.toPlay !== this.mode.human && g.undo());
     }
     this.#resetFx();
     this.#clearPreview();
     this.#syncAll();
     this.#save();
+    this.#aiTurn();
+  }
+
+  /** 對電腦時，至少要有一手玩家自己的棋才能悔棋 */
+  #canUndo() {
+    const g = this.game;
+    if (g.phase === 'ended') return true;
+    if (this.mode.type === 'ai') return g.moves.some((m) => m.color === this.mode.human);
+    return g.moveNumber > 0;
   }
 
   async #resign() {
     if (!this.#inputReady() || this.game.phase !== 'playing') return;
-    const color = this.game.toPlay;
-    const ok = await this.ui.confirm({ title: '認輸', message: `確定要讓${this.#names()[color]}認輸嗎？`, okText: '認輸' });
+    const vsAi = this.mode.type === 'ai';
+    const color = vsAi ? this.mode.human : this.game.toPlay;
+    const message = vsAi ? '確定要認輸嗎？' : `確定要讓${this.#names()[color]}認輸嗎？`;
+    const ok = await this.ui.confirm({ title: '認輸', message, okText: '認輸' });
     if (!ok || this.game.phase !== 'playing') return;
+    this.#cancelAi();
     this.game.resign(color);
     this.#clearPreview();
     this.#syncAll();
@@ -427,37 +502,56 @@ class App {
     this.#showResult();
   }
 
+  /** 點死子模式：由電腦估計哪些棋子是死子 */
+  #autoDead() {
+    if (!this.#inputReady() || this.game.phase !== 'scoring') return;
+    this.game.setDead(estimateDead(this.game));
+    const count = this.game.dead.size;
+    this.ui.toast(count ? `已標記 ${count} 顆死子，可點擊棋串修正` : '沒有找到死子');
+    this.#syncAll();
+    this.#save();
+  }
+
   #resumePlay() {
     if (!this.#inputReady()) return;
     this.game.resumePlay();
     this.ui.toast('繼續對局');
     this.#syncAll();
     this.#save();
+    this.#aiTurn();
   }
 
-  /** 終局結果：數字滾動結束後浮現勝負，勝方有音效與彩帶 */
+  /** 終局結果：數字滾動結束後浮現勝負；有人獲勝時播放勝利音效與彩帶，輸給電腦則是較柔和的音效 */
   async #showResult() {
     const result = this.game.result;
     const names = this.#names();
     const { winner } = result;
+    const vsAi = this.mode.type === 'ai';
+    const humanLost = vsAi && winner !== EMPTY && winner !== this.mode.human;
+    let title = winner === EMPTY ? '和局' : `${names[winner]}勝`;
+    if (vsAi && winner !== EMPTY) title = humanLost ? '電腦獲勝' : '你贏了！';
     if (result.reason === 'resign') {
       await this.ui.showResult({
-        title: `${names[winner]}勝`,
-        subtitle: `${names[result.loser]}認輸，中盤勝`,
+        title,
+        subtitle: vsAi ? '你認輸了，再接再厲' : `${names[result.loser]}認輸，中盤勝`,
         winner,
         names,
       });
     } else {
       const { score, margin } = result;
+      const tag = `${winner === BLACK ? 'B' : 'W'}+${margin}`;
       await this.ui.showResult({
-        title: winner === EMPTY ? '和局' : `${names[winner]}勝`,
-        subtitle: winner === EMPTY ? `雙方同為 ${score.black.total} 分` : `${winner === BLACK ? 'B' : 'W'}+${margin}・以 ${margin} 目獲勝`,
+        title,
+        subtitle: winner === EMPTY ? `雙方同為 ${score.black.total} 分`
+          : humanLost ? `${tag}・差 ${margin} 目，再接再厲` : `${tag}・以 ${margin} 目獲勝`,
         winner,
         names,
         score,
       });
     }
-    if (winner !== EMPTY) {
+    if (humanLost) {
+      this.audio.gameOver();
+    } else if (winner !== EMPTY) {
       this.audio.victory();
       this.fx.confetti();
     }
@@ -468,6 +562,7 @@ class App {
   /* ---------------------------------------------------------------- */
 
   #startGame(mode) {
+    this.#cancelAi();
     this.mode = mode;
     this.game = new Game({ komi: this.settings.komi });
     this.#resetFx();
@@ -484,9 +579,11 @@ class App {
     this.clockLast = performance.now();
     this.#syncAll();
     this.#locked(this.renderer.playIntro());
+    this.#aiTurn(); // 電腦執黑或讀取存檔時輪到電腦（會等進場動畫結束才落子）
   }
 
   #showMenu() {
+    this.#cancelAi();
     this.screen = 'menu';
     this.#clearPreview();
     this.#save();
@@ -529,8 +626,8 @@ class App {
       komi: g.komi,
       last: !last ? '—' : `${last.color === BLACK ? '黑' : '白'} ${last.point === PASS ? '停一手' : toCoord(last.point, g.size)}`,
     });
-    this.ui.setStatus(this.#statusText());
-    this.ui.setControls({ phase: g.phase, canUndo: g.moveNumber > 0 || g.phase === 'ended', canAct: this.#isHumanTurn() });
+    this.ui.setStatus(this.#statusText(), this.#isAiTurn() ? g.toPlay : null);
+    this.ui.setControls({ phase: g.phase, canUndo: this.#canUndo(), canAct: this.#isHumanTurn() });
   }
 
   #statusText() {
@@ -545,6 +642,7 @@ class App {
       if (r.reason === 'resign') return `${names[r.loser]}認輸，${names[r.winner]}中盤勝`;
       return r.winner === EMPTY ? '和局' : `${names[r.winner]}勝 ${r.margin} 目（${r.winner === BLACK ? 'B' : 'W'}+${r.margin}）`;
     }
+    if (this.#isAiTurn()) return `${names[g.toPlay]}思考中…`;
     const last = g.lastMove;
     if (last && last.point === PASS) return `${names[last.color]}停一手，輪到${names[g.toPlay]}`;
     return `輪到${names[g.toPlay]}落子`;
