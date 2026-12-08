@@ -33,6 +33,10 @@
           <span class="brand-name">九路圍棋</span>
         </div>
         <div class="panel-tools">
+          <button class="icon-btn mute-toggle" type="button" data-action="toggle-mute" title="靜音（M）" aria-label="全部靜音" aria-pressed="false">
+            <svg class="ico-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18.2 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+            <svg class="ico-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
+          </button>
           <button class="icon-btn" type="button" data-action="menu" title="選單（Esc）" aria-label="開啟選單">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
           </button>
@@ -84,7 +88,7 @@
         <button class="btn" type="button" data-action="score-resume">繼續對局</button>
       </div>
 
-      <p class="shortcuts">P 停一手 · U／Ctrl+Z 悔棋 · N 新局 · Esc／右鍵 選單</p>
+      <p class="shortcuts">P 停一手 · U 悔棋 · M 靜音 · N 新局 · Esc 選單</p>
     </aside>
   </main>
 
@@ -103,6 +107,16 @@
       <p class="menu-foot">九路盤・中國規則數子法・貼目 <span id="menu-komi">7</span></p>
     </div>
   </section>
+
+  <!-- 點擊開始：瀏覽器需要使用者互動後才能播放聲音 -->
+  <div id="splash" class="overlay splash" role="button" tabindex="0" aria-label="點擊開始">
+    <div class="splash-inner">
+      <div class="menu-stones" aria-hidden="true"><span class="stone-black"></span><span class="stone-white"></span></div>
+      <p class="title"><span class="title-code">1142927-FinalTerm</span> <span class="title-main">九路圍棋</span></p>
+      <p class="splash-hint">點擊開始</p>
+      <p class="splash-note">點擊後將啟動背景音樂與音效，可在設定中調整</p>
+    </div>
+  </div>
 
   <!-- 對局中的選單（Esc／右鍵） -->
   <div class="modal" id="modal-pause" role="dialog" aria-modal="true" aria-labelledby="pause-title">
@@ -136,6 +150,26 @@
           <label class="setting-row switch"><span>叫吃警示（只剩一氣的棋閃爍）</span><input type="checkbox" data-setting="atariWarning"><i aria-hidden="true"></i></label>
           <label class="setting-row switch"><span>顯示座標</span><input type="checkbox" data-setting="showCoords"><i aria-hidden="true"></i></label>
           <label class="setting-row switch"><span>觸控二次確認落子</span><input type="checkbox" data-setting="touchConfirm"><i aria-hidden="true"></i></label>
+        </section>
+        <section>
+          <h3>聲音</h3>
+          <div class="setting-row volume">
+            <span>背景音樂</span>
+            <input type="range" min="0" max="100" step="1" data-volume="bgmVolume" aria-label="背景音樂音量">
+            <button class="icon-btn mute-toggle" type="button" data-action="mute-bgm" data-mute="bgmMuted" aria-label="背景音樂靜音" aria-pressed="false">
+              <svg class="ico-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18.2 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+              <svg class="ico-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
+            </button>
+          </div>
+          <div class="setting-row volume">
+            <span>音效</span>
+            <input type="range" min="0" max="100" step="1" data-volume="sfxVolume" aria-label="音效音量">
+            <button class="icon-btn mute-toggle" type="button" data-action="mute-sfx" data-mute="sfxMuted" aria-label="音效靜音" aria-pressed="false">
+              <svg class="ico-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18.2 6.5a7.5 7.5 0 0 1 0 11"/></svg>
+              <svg class="ico-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
+            </button>
+          </div>
+          <p class="setting-note">所有音樂與音效皆以 Web Audio API 即時合成。</p>
         </section>
       </div>
     </div>
@@ -199,6 +233,7 @@
             <li><kbd>觸控</kbd> 點一下預覽、再點一次確認</li>
             <li><kbd>P</kbd> 停一手</li>
             <li><kbd>U</kbd>／<kbd>Ctrl</kbd>+<kbd>Z</kbd> 悔棋</li>
+            <li><kbd>M</kbd> 靜音／取消靜音</li>
             <li><kbd>N</kbd> 新局</li>
             <li><kbd>Esc</kbd>／<kbd>右鍵</kbd> 開啟選單</li>
           </ul>

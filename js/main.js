@@ -6,11 +6,13 @@
  *  - 滑鼠／觸控／鍵盤輸入 → 遊戲動作
  *  - 遊戲狀態 → 棋盤繪製與面板更新
  *  - 計時、點死子、終局結果
+ *  - 第一次點擊後啟動音訊，並在各種動作時播放音效
  */
 import { Game, PASS } from './game.js';
 import { BLACK, WHITE, EMPTY, stonesInAtari, toCoord } from './rules.js';
 import { BoardRenderer } from './renderer.js';
 import { UI } from './ui.js';
+import { AudioEngine } from './audio.js';
 
 const SETTINGS_KEY = 'go9-1142927:settings';
 const GAME_KEY = 'go9-1142927:game';
@@ -19,7 +21,12 @@ const DEFAULT_SETTINGS = {
   atariWarning: true,
   showCoords: true,
   touchConfirm: true,
+  bgmVolume: 0.6,
+  sfxVolume: 0.8,
+  bgmMuted: false,
+  sfxMuted: false,
 };
+const AUDIO_KEYS = ['bgmVolume', 'sfxVolume', 'bgmMuted', 'sfxMuted'];
 const ILLEGAL_MESSAGE = {
   occupied: '這裡已經有棋子了',
   suicide: '禁止自殺：這手下了之後沒有氣，也提不到對方的子',
@@ -50,6 +57,8 @@ class App {
     this.settings = { ...DEFAULT_SETTINGS, ...readJSON(SETTINGS_KEY) };
     this.canvas = document.getElementById('board');
     this.renderer = new BoardRenderer(this.canvas);
+    this.audio = new AudioEngine();
+    this.started = false;
     this.ui = new UI({
       onAction: (name) => this.#onAction(name),
       onSetting: (key, value) => this.#onSetting(key, value),
@@ -64,6 +73,7 @@ class App {
 
     this.renderer.setOptions({ showCoords: this.settings.showCoords, atariWarning: this.settings.atariWarning });
     this.ui.fillSettings(this.settings);
+    this.#syncAudio();
     this.#restoreSavedGame();
     this.#bindInput();
     setInterval(() => this.#tickClock(), 250);
@@ -95,6 +105,13 @@ class App {
   /* ---------------------------------------------------------------- */
 
   #bindInput() {
+    // 點擊開始：此時才建立 AudioContext（瀏覽器的自動播放限制）
+    document.getElementById('splash').addEventListener('click', () => this.#start());
+    // 所有按鈕與開關的點擊音效
+    document.addEventListener('click', (e) => {
+      if (e.target.closest('button, .switch input')) this.audio.click();
+    });
+
     const c = this.canvas;
     c.addEventListener('pointerdown', (e) => { this.pointerType = e.pointerType; });
     c.addEventListener('pointermove', (e) => {
@@ -119,7 +136,20 @@ class App {
     });
   }
 
+  #start() {
+    if (this.started) return;
+    this.started = true;
+    this.audio.unlock();
+    this.audio.startMusic();
+    this.audio.click();
+    this.ui.hideSplash();
+  }
+
   #onKey(e) {
+    if (!this.started) {
+      this.#start();
+      return;
+    }
     const key = e.key.toLowerCase();
     if (key === 'escape') {
       if (this.ui.closeTopModal()) return;
@@ -135,6 +165,7 @@ class App {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (key === 'p') this.#humanPass();
     else if (key === 'u') this.#undo();
+    else if (key === 'm') this.#toggleMuteAll();
     else if (key === 'n') this.#confirmNewGame();
   }
 
@@ -155,6 +186,9 @@ class App {
       case 'play-again': this.ui.closeAllModals(); this.#startGame(this.mode); break;
       case 'komi-down': this.#setKomi(this.settings.komi - 0.5); break;
       case 'komi-up': this.#setKomi(this.settings.komi + 0.5); break;
+      case 'toggle-mute': this.#toggleMuteAll(); break;
+      case 'mute-bgm': this.#onSetting('bgmMuted', !this.settings.bgmMuted); break;
+      case 'mute-sfx': this.#onSetting('sfxMuted', !this.settings.sfxMuted); break;
       default: break;
     }
   }
@@ -163,6 +197,23 @@ class App {
     this.settings[key] = value;
     writeJSON(SETTINGS_KEY, this.settings);
     if (key === 'showCoords' || key === 'atariWarning') this.renderer.setOptions({ [key]: value });
+    if (AUDIO_KEYS.includes(key)) this.#syncAudio();
+  }
+
+  /** M 鍵：只要有任一項未靜音就全部靜音，否則全部取消靜音 */
+  #toggleMuteAll() {
+    const mute = !(this.settings.bgmMuted && this.settings.sfxMuted);
+    this.settings.bgmMuted = mute;
+    this.settings.sfxMuted = mute;
+    writeJSON(SETTINGS_KEY, this.settings);
+    this.#syncAudio();
+    this.ui.toast(mute ? '已靜音' : '已開啟聲音');
+  }
+
+  #syncAudio() {
+    const levels = Object.fromEntries(AUDIO_KEYS.map((k) => [k, this.settings[k]]));
+    this.audio.setLevels(levels);
+    this.ui.setAudioState(levels);
   }
 
   #setKomi(value) {
@@ -244,7 +295,10 @@ class App {
   }
 
   #play(point) {
-    if (!this.game.play(point).ok) return;
+    const result = this.game.play(point);
+    if (!result.ok) return;
+    this.audio.stone();
+    if (result.captured.length) this.audio.capture(result.captured.length);
     this.#clearPreview();
     this.#afterMove();
   }
@@ -252,6 +306,7 @@ class App {
   #illegal(check) {
     const key = check.reason === 'ko' && check.superko ? 'superko' : check.reason;
     this.ui.toast(ILLEGAL_MESSAGE[key], 'error');
+    this.audio.illegal();
   }
 
   #humanPass() {
@@ -262,6 +317,7 @@ class App {
   #pass() {
     const color = this.game.toPlay;
     this.game.pass();
+    this.audio.pass();
     this.#clearPreview();
     this.ui.toast(`${this.#names()[color]}停一手`);
     this.#afterMove();
@@ -327,6 +383,7 @@ class App {
   #showResult() {
     const result = this.game.result;
     const names = this.#names();
+    if (result.winner !== EMPTY) this.audio.victory();
     if (result.reason === 'resign') {
       this.ui.showResult({
         title: `${names[result.winner]}勝`,
@@ -353,6 +410,7 @@ class App {
   #startGame(mode) {
     this.mode = mode;
     this.game = new Game({ komi: this.settings.komi });
+    this.audio.gameStart();
     this.#clearPreview();
     this.#enterGame();
     this.#save();

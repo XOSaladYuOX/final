@@ -271,6 +271,20 @@ body[data-turn="white"] .player[data-color="black"] { opacity: 0.6; }
 .menu-buttons [hidden] { display: none; }
 .menu-foot { margin: 22px 0 0; font-size: 0.78rem; color: var(--muted); letter-spacing: 0.08em; }
 
+/* 點擊開始 */
+.splash { z-index: 30; background: radial-gradient(80% 70% at 50% 45%, rgba(20, 23, 32, 0.97), rgba(5, 6, 9, 0.99)); cursor: pointer; }
+.splash-inner { text-align: center; animation: rise 1.2s var(--ease-out) both; }
+.splash .title-main { font-size: clamp(3.2rem, 12vw, 6rem); }
+.splash-hint {
+  margin: 34px 0 8px;
+  font-size: 1.15rem; letter-spacing: 0.6em; padding-left: 0.6em;
+  color: var(--gold-2);
+  animation: breathe 2.2s ease-in-out infinite;
+}
+.splash-note { margin: 0; color: var(--muted); font-size: 0.82rem; letter-spacing: 0.1em; }
+@keyframes rise { from { opacity: 0; transform: translateY(18px); } }
+@keyframes breathe { 50% { opacity: 0.35; } }
+
 /* ---------------- 對話框 ---------------- */
 .modal {
   position: fixed; inset: 0; z-index: 40;
@@ -311,6 +325,12 @@ body[data-turn="white"] .player[data-color="black"] { opacity: 0.6; }
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
 .stepper { display: flex; align-items: center; gap: 8px; }
+.setting-row.volume { display: grid; grid-template-columns: 5.5em 1fr auto; }
+.setting-note { margin: 10px 0 0; font-size: 0.78rem; color: var(--muted); }
+input[type="range"] { width: 100%; accent-color: var(--gold); cursor: pointer; }
+.mute-toggle .ico-off, .mute-toggle[aria-pressed="true"] .ico-on { display: none; }
+.mute-toggle[aria-pressed="true"] .ico-off { display: block; }
+.mute-toggle[aria-pressed="true"] { color: var(--red); border-color: rgba(255, 107, 94, 0.4); }
 .stepper output { min-width: 3.2em; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
 .switch { cursor: pointer; }
 .switch input { position: absolute; opacity: 0; pointer-events: none; }

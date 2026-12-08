@@ -106,13 +106,14 @@ function diagramSVG(rows) {
 
 export class UI {
   /**
-   * @param {{onAction:(name:string)=>void, onSetting:(key:string, value:boolean)=>void}} handlers
+   * @param {{onAction:(name:string)=>void, onSetting:(key:string, value:boolean|number)=>void}} handlers
    */
   constructor({ onAction, onSetting }) {
     this.modalStack = [];
     this.confirmResolve = null;
     this.toastTimer = 0;
     this.el = {
+      splash: $('#splash'),
       menu: $('#menu'),
       menuContinue: $('#menu-continue'),
       menuKomi: $('#menu-komi'),
@@ -145,9 +146,12 @@ export class UI {
     $('#confirm-ok').addEventListener('click', () => this.#resolveConfirm(true));
     $('#confirm-cancel').addEventListener('click', () => this.#resolveConfirm(false));
 
-    // 設定開關
+    // 設定開關與音量滑桿
     document.querySelectorAll('[data-setting]').forEach((input) => {
       input.addEventListener('change', () => onSetting(input.dataset.setting, input.checked));
+    });
+    document.querySelectorAll('[data-volume]').forEach((input) => {
+      input.addEventListener('input', () => onSetting(input.dataset.volume, Number(input.value) / 100));
     });
 
     createDiagramDefs();
@@ -156,7 +160,12 @@ export class UI {
     });
   }
 
-  /* ---------------- 主選單 ---------------- */
+  /* ---------------- 點擊開始與主選單 ---------------- */
+
+  hideSplash() {
+    this.el.splash.classList.add('is-hidden');
+    this.el.splash.inert = true;
+  }
 
   showMenu({ canContinue }) {
     this.el.menuContinue.hidden = !canContinue;
@@ -289,6 +298,17 @@ export class UI {
       input.checked = Boolean(settings[input.dataset.setting]);
     });
     this.setKomi(settings.komi);
+  }
+
+  /** 同步音量滑桿與各個靜音鈕的狀態 */
+  setAudioState(levels) {
+    document.querySelectorAll('[data-volume]').forEach((input) => {
+      input.value = Math.round(levels[input.dataset.volume] * 100);
+    });
+    document.querySelectorAll('[data-mute]').forEach((btn) => {
+      btn.setAttribute('aria-pressed', String(levels[btn.dataset.mute]));
+    });
+    document.querySelector('[data-action="toggle-mute"]').setAttribute('aria-pressed', String(levels.bgmMuted && levels.sfxMuted));
   }
 
   setKomi(komi) {
