@@ -37,7 +37,7 @@
   <div id="results"></div>
 
   <script type="module">
-    import { Board, BLACK, WHITE, EMPTY, tryMove, scoreArea, fromCoord, toCoord } from '../js/rules.js';
+    import { Board, BLACK, WHITE, EMPTY, tryMove, scoreArea, stonesInAtari, fromCoord, toCoord } from '../js/rules.js';
     import { Game, PASS } from '../js/game.js';
 
     /* ---------------- 迷你測試框架 ---------------- */
@@ -111,6 +111,12 @@
       const r = tryMove(b, P('B1'), BLACK);
       assert(r.ok, '應為合法手');
       eq(sorted(r.captured).join(), sorted([P('A1'), P('C1')]).join());
+    });
+    test('找出被叫吃（只剩一氣）的棋串', () => {
+      const b = board9({ 6: '....X....', 5: '...XOO...', 4: '....XX...' });
+      eq(stonesInAtari(b).size, 0, 'E5–F5 白棋還有 F6、G5 兩口氣');
+      const b3 = board9({ 6: '....X....', 5: '...XOOX..', 4: '....XX...' });
+      eq(sorted(stonesInAtari(b3)).join(), sorted([P('E5'), P('F5')]).join(), '只剩 F6 一口氣');
     });
     test('對局中提子數正確累計', () => {
       const g = new Game();

@@ -235,6 +235,23 @@ export function tryMove(board, index, color, seenPositions) {
 }
 
 /**
+ * 找出盤面上所有「只剩一口氣」（被叫吃）的棋子。
+ * @param {Board} board
+ * @returns {Set<number>}
+ */
+export function stonesInAtari(board) {
+  const result = new Set();
+  const checked = new Set();
+  for (let i = 0; i < board.cells.length; i++) {
+    if (board.cells[i] === EMPTY || checked.has(i)) continue;
+    const g = board.group(i);
+    for (const s of g.stones) checked.add(s);
+    if (g.liberties.length === 1) for (const s of g.stones) result.add(s);
+  }
+  return result;
+}
+
+/**
  * 中國規則數子法計分：子 + 地，白方另加貼目。
  * 被標記為死子的棋子視為已被提走；空地只接觸單一顏色時才算那一方的地。
  * @param {Board} board 終局盤面
