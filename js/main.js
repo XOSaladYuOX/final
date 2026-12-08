@@ -8,7 +8,8 @@
  *  - 計時、點死子、終局結果
  *  - 第一次點擊後啟動音訊，並在各種動作時播放音效
  *  - 串接各種動畫，動畫播放期間鎖定輸入
- *  - 對電腦模式：輪到電腦時顯示「思考中…」並在背景計算下一手
+ *  - 對電腦模式：輪到電腦時顯示「思考中…」並在背景計算下一手；
+ *    「困難」在 Web Worker 中搜尋，顯示進度、勝率與候選點，終局後顯示勝率曲線
  */
 import { Game, PASS } from './game.js';
 import { BLACK, WHITE, EMPTY, opponent, stonesInAtari, toCoord } from './rules.js';
@@ -17,6 +18,7 @@ import { motion } from './tween.js';
 import { UI } from './ui.js';
 import { AudioEngine } from './audio.js';
 import { chooseMove, estimateDead } from './ai.js';
+import { WorkerAi } from './ai-client.js';
 
 const SETTINGS_KEY = 'go9-1142927:settings';
 const GAME_KEY = 'go9-1142927:game';
@@ -31,12 +33,15 @@ const DEFAULT_SETTINGS = {
   sfxMuted: false,
   aiLevel: 'normal',
   aiHuman: BLACK,
+  thinkHard: 3,      // 「困難」每手思考秒數
+  aiView: true,      // 思考時在棋盤上顯示候選點與地盤預測
   // 系統設定「減少動態效果」時預設關閉動畫
   motion: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
 };
 const AUDIO_KEYS = ['bgmVolume', 'sfxVolume', 'bgmMuted', 'sfxMuted'];
-const AI_LEVEL_NAME = { easy: '簡單', normal: '普通' };
-const AI_TIME = 450; // 電腦每手的推演時間（毫秒）
+const AI_LEVEL_NAME = { easy: '簡單', normal: '普通', hard: '困難' };
+const AI_TIME = 450; // 簡單、普通每手的推演時間（毫秒）
+const WORKER_LEVELS = ['hard']; // 在 Web Worker 中搜尋的難度
 const ILLEGAL_MESSAGE = {
   occupied: '這裡已經有棋子了',
   suicide: '禁止自殺：這手下了之後沒有氣，也提不到對方的子',
@@ -91,6 +96,9 @@ class App {
     this.fxGeneration = 0;                               // 悔棋或新局後，舊的粒子回呼不再生效
     this.thinking = false;                               // 電腦是否正在計算（避免重複開始）
     this.aiToken = 0;                                    // 每次思考的編號，用來取消過時的計算
+    this.engines = { hard: new WorkerAi(new URL('./ai-worker.js', import.meta.url)) };
+    this.aiLog = [];                                     // 電腦每手的勝率與模擬次數（終局報告用）
+    this.aiEval = null;                                  // 電腦最近一次的評估（面板顯示）
 
     this.#applyMotion();
     this.renderer.setOptions({ showCoords: this.settings.showCoords, atariWarning: this.settings.atariWarning });
@@ -112,14 +120,16 @@ class App {
     if (!saved?.game) return;
     try {
       this.game = Game.deserialize(saved.game);
-      this.mode = saved.mode?.type === 'ai' ? saved.mode : { type: 'pvp' };
+      this.mode = saved.mode?.type === 'ai' && AI_LEVEL_NAME[saved.mode.level] ? saved.mode : { type: 'pvp' };
+      this.aiLog = Array.isArray(saved.aiLog) ? saved.aiLog : [];
+      this.aiEval = this.aiLog[this.aiLog.length - 1] ?? null;
     } catch {
       this.game = new Game({ komi: this.settings.komi });
     }
   }
 
   #save() {
-    writeJSON(GAME_KEY, { mode: this.mode, game: this.game.serialize() });
+    writeJSON(GAME_KEY, { mode: this.mode, game: this.game.serialize(), aiLog: this.aiLog });
   }
 
   /* ---------------------------------------------------------------- */
@@ -227,6 +237,7 @@ class App {
     if (key === 'showCoords' || key === 'atariWarning') this.renderer.setOptions({ [key]: value });
     if (AUDIO_KEYS.includes(key)) this.#syncAudio();
     if (key === 'motion') this.#applyMotion();
+    if (key === 'aiView' && !value) this.renderer.setAnalysis(null);
   }
 
   #applyMotion() {
@@ -351,6 +362,11 @@ class App {
     return { [human]: '你', [opponent(human)]: `電腦・${AI_LEVEL_NAME[level]}` };
   }
 
+  /** 這個難度是否在 Web Worker 中搜尋 */
+  #usesWorker(level = this.mode.level) {
+    return this.mode.type === 'ai' && WORKER_LEVELS.includes(level);
+  }
+
   /** 輪到電腦：計算下一手，並至少等待 0.4～0.8 秒再落子；悔棋、新局或回主選單時取消 */
   async #aiTurn() {
     if (this.thinking || this.screen !== 'game' || !this.#isAiTurn()) return;
@@ -359,20 +375,86 @@ class App {
     this.thinking = true;
     const started = performance.now();
     const minDelay = 400 + Math.random() * 400;
-    const move = await chooseMove(this.game, this.mode.level, { timeLimit: AI_TIME, isCancelled: cancelled });
+    let move;
+    if (this.#usesWorker()) {
+      const result = await this.#workerThink(cancelled);
+      if (!result || cancelled()) return;
+      move = result.move;
+    } else {
+      move = await chooseMove(this.game, this.mode.level, { timeLimit: AI_TIME, isCancelled: cancelled });
+    }
     await sleep(minDelay - (performance.now() - started));
     // 對話框開著或動畫還在播放時，等它們結束再下
     while (!cancelled() && !this.#inputReady()) await sleep(120);
     if (cancelled()) return;
     this.thinking = false;
-    if (move === PASS) this.#pass();
+    this.renderer.setAnalysis(null);
+    if (move === 'resign') this.#aiResign();
+    else if (move === PASS) this.#pass();
     else await this.#play(move);
+  }
+
+  /** 交給 Web Worker 思考：期間更新進度條、勝率與候選點；記錄這手的勝率與模擬次數 */
+  async #workerThink(cancelled) {
+    const g = this.game;
+    const moveNumber = g.moveNumber;
+    let result;
+    try {
+      result = await this.engines[this.mode.level].think({
+        moves: g.moves.map((m) => m.point),
+        komi: g.komi,
+        timeMs: this.settings.thinkHard * 1000,
+        onProgress: (p) => {
+          if (!cancelled()) this.#showThinking(p, p.elapsed / p.total);
+        },
+      });
+    } catch (error) {
+      // Worker 無法執行（例如瀏覽器不支援模組 Worker）時，這手改用普通難度的演算法
+      console.error(error);
+      this.ui.toast('背景運算無法啟動，這手改用「普通」的演算法', 'error');
+      const move = await chooseMove(g, 'normal', { timeLimit: AI_TIME, isCancelled: cancelled });
+      return move === null ? null : { move };
+    }
+    if (!result || cancelled()) return null;
+    if (!result.opening) {
+      this.aiEval = { move: moveNumber + 1, winrate: result.winrate, playouts: result.searched, elapsed: result.elapsed };
+      this.aiLog.push(this.aiEval);
+    }
+    this.#showThinking(result, 1);
+    return result;
+  }
+
+  /** 思考中的畫面：面板的勝率與進度，棋盤上的候選點與地盤預測（可在設定關閉） */
+  #showThinking(p, progress) {
+    const rate = p.searched && p.elapsed ? Math.round(p.searched / (p.elapsed / 1000)) : 0;
+    this.ui.setAiMeter({
+      thinking: progress < 1,
+      winrate: p.opening ? null : p.winrate,
+      progress,
+      detail: p.opening ? '開局：直接下天元或星位' : `${p.searched.toLocaleString()} 次模擬${rate ? `・每秒 ${rate.toLocaleString()}` : ''}`,
+    });
+    if (!this.settings.aiView || progress >= 1) return;
+    this.renderer.setAnalysis({
+      candidates: p.top.map((c) => ({ point: c.move, label: `${Math.round(c.share * 100)}%` })),
+      ownership: p.ownership ?? null,
+    });
   }
 
   /** 取消電腦正在進行的思考 */
   #cancelAi() {
     this.aiToken++;
     this.thinking = false;
+    for (const engine of Object.values(this.engines)) engine.cancel();
+    this.renderer.setAnalysis(null);
+  }
+
+  /** 電腦認輸 */
+  #aiResign() {
+    this.game.resign(this.game.toPlay);
+    this.ui.toast('電腦認輸了');
+    this.#syncAll();
+    this.#save();
+    this.#showResult();
   }
 
   async #play(point) {
@@ -429,15 +511,19 @@ class App {
   /** 落子或停一手之後：更新畫面、存檔、檢查是否終局，輪到電腦時讓它思考 */
   #afterMove() {
     const scoring = this.game.phase === 'scoring';
-    // 對電腦時由電腦先判斷死子，玩家可再點擊修正
-    if (scoring && this.mode.type === 'ai') this.game.setDead(estimateDead(this.game));
     this.#syncAll();
     this.#save();
     if (scoring) {
-      this.ui.toast(this.mode.type === 'ai'
-        ? '雙方連續停一手：已自動標記死子，可點擊棋串修正後確認計分'
-        : '雙方連續停一手，對局結束：請點擊棋串標記死子');
-      this.#locked(this.renderer.revealTerritory());
+      if (this.mode.type === 'ai') {
+        // 對電腦時由電腦先判斷死子，玩家可再點擊修正
+        this.#locked(this.#markDead().then(() => {
+          this.ui.toast('雙方連續停一手：已自動標記死子，可點擊棋串修正後確認計分');
+          return this.renderer.revealTerritory();
+        }));
+      } else {
+        this.ui.toast('雙方連續停一手，對局結束：請點擊棋串標記死子');
+        this.#locked(this.renderer.revealTerritory());
+      }
     }
     this.#aiTurn();
   }
@@ -454,6 +540,8 @@ class App {
       // 對電腦時連同電腦的應手一起撤回，直到再次輪到玩家（撤銷認輸則只撤銷認輸）
       this.#cancelAi();
       while (!resigned && g.toPlay !== this.mode.human && g.undo());
+      this.aiLog = this.aiLog.filter((e) => e.move <= g.moveNumber);
+      this.aiEval = this.aiLog[this.aiLog.length - 1] ?? null;
     }
     this.#resetFx();
     this.#clearPreview();
@@ -503,11 +591,29 @@ class App {
   }
 
   /** 點死子模式：由電腦估計哪些棋子是死子 */
-  #autoDead() {
+  async #autoDead() {
     if (!this.#inputReady() || this.game.phase !== 'scoring') return;
-    this.game.setDead(estimateDead(this.game));
+    await this.#locked(this.#markDead());
     const count = this.game.dead.size;
     this.ui.toast(count ? `已標記 ${count} 顆死子，可點擊棋串修正` : '沒有找到死子');
+  }
+
+  /**
+   * 估計死子並標記：「困難」用 Worker 的大量模擬統計每點歸屬（超過 70% 歸對方即為死子），
+   * 其他模式用 ai.js 的估計
+   */
+  async #markDead() {
+    const g = this.game;
+    let dead = null;
+    if (this.#usesWorker()) {
+      try {
+        dead = (await this.engines[this.mode.level].ownership({ moves: g.moves.map((m) => m.point), komi: g.komi })).dead;
+      } catch (error) {
+        console.error(error);
+      }
+    }
+    if (g !== this.game || g.phase !== 'scoring') return;
+    g.setDead(dead ?? estimateDead(g));
     this.#syncAll();
     this.#save();
   }
@@ -530,10 +636,12 @@ class App {
     const humanLost = vsAi && winner !== EMPTY && winner !== this.mode.human;
     let title = winner === EMPTY ? '和局' : `${names[winner]}勝`;
     if (vsAi && winner !== EMPTY) title = humanLost ? '電腦獲勝' : '你贏了！';
+    this.ui.showAiReport(this.#aiReport());
     if (result.reason === 'resign') {
+      const humanResigned = vsAi && result.loser === this.mode.human;
       await this.ui.showResult({
         title,
-        subtitle: vsAi ? '你認輸了，再接再厲' : `${names[result.loser]}認輸，中盤勝`,
+        subtitle: humanResigned ? '你認輸了，再接再厲' : vsAi ? '電腦認輸，你中盤獲勝！' : `${names[result.loser]}認輸，中盤勝`,
         winner,
         names,
       });
@@ -557,6 +665,37 @@ class App {
     }
   }
 
+  /**
+   * 終局報告：電腦每手的勝率曲線、平均模擬次數與思考時間，
+   * 並找出讓電腦勝率跳升最多的玩家著手（敗著）
+   */
+  #aiReport() {
+    if (!this.#usesWorker() || !this.aiLog.length) return null;
+    const log = this.aiLog;
+    const avg = (key) => log.reduce((sum, e) => sum + e[key], 0) / log.length;
+    const blunders = [];
+    for (let i = 1; i < log.length; i++) {
+      const jump = log[i].winrate - log[i - 1].winrate;
+      // 兩次電腦思考之間只隔玩家一手，勝率差就是玩家那一手造成的
+      if (log[i].move - log[i - 1].move === 2 && jump >= 0.08) blunders.push({ move: log[i].move - 1, jump });
+    }
+    blunders.sort((a, b) => b.jump - a.jump);
+    const moves = this.game.moves;
+    return {
+      stats: [
+        ['平均模擬次數', Math.round(avg('playouts')).toLocaleString()],
+        ['平均思考時間', `${(avg('elapsed') / 1000).toFixed(1)} 秒`],
+        ['平均勝率', `${Math.round(avg('winrate') * 100)}%`],
+      ],
+      points: log.map((e) => ({ move: e.move, winrate: e.winrate })),
+      blunders: blunders.slice(0, 3).map((b) => {
+        const point = moves[b.move - 1]?.point;
+        const where = point === undefined || point === PASS ? '停一手' : toCoord(point, this.game.size);
+        return { move: b.move, label: `第 ${b.move} 手 ${where}（+${Math.round(b.jump * 100)}%）` };
+      }),
+    };
+  }
+
   /* ---------------------------------------------------------------- */
   /* 畫面切換                                                          */
   /* ---------------------------------------------------------------- */
@@ -565,6 +704,8 @@ class App {
     this.#cancelAi();
     this.mode = mode;
     this.game = new Game({ komi: this.settings.komi });
+    this.aiLog = [];
+    this.aiEval = null;
     this.#resetFx();
     this.audio.gameStart();
     this.#clearPreview();
@@ -628,6 +769,16 @@ class App {
     });
     this.ui.setStatus(this.#statusText(), this.#isAiTurn() ? g.toPlay : null);
     this.ui.setControls({ phase: g.phase, canUndo: this.#canUndo(), canAct: this.#isHumanTurn() });
+    if (!this.#usesWorker()) this.ui.setAiMeter(null);
+    else if (!this.thinking) {
+      const e = this.aiEval;
+      this.ui.setAiMeter({
+        thinking: false,
+        winrate: e ? e.winrate : null,
+        progress: e ? 1 : 0,
+        detail: e ? `上一手 ${e.playouts.toLocaleString()} 次模擬` : `每手思考 ${this.settings.thinkHard} 秒`,
+      });
+    }
   }
 
   #statusText() {

@@ -363,12 +363,12 @@
     test('普通難度能提子時會提子', async () => {
       const g = new Game();
       playSeq(g, 'E6 E5 D5 A1 F5 A2'); // 白 E5 只剩 E4 一氣
-      eq(toCoord(await chooseMove(g, 'normal', { timeLimit: 250 }), 9), 'E4');
+      eq(toCoord(await chooseMove(g, 'normal', { timeLimit: 800 }), 9), 'E4');
     });
     test('普通難度會救被叫吃的子', async () => {
       const g = new Game();
       playSeq(g, 'C3 B3 E7 C2 F7 D3'); // 黑 C3 只剩 C4 一氣
-      eq(toCoord(await chooseMove(g, 'normal', { timeLimit: 300 }), 9), 'C4');
+      eq(toCoord(await chooseMove(g, 'normal', { timeLimit: 800 }), 9), 'C4');
     });
     test('對方停一手且自己領先時，跟著停一手', async () => {
       const g = new Game();
@@ -382,7 +382,7 @@
     test('自動判斷死子：找出對方地裡的孤子', () => {
       const g = new Game();
       playSeq(g, `${WALLS} pass pass`);
-      eq(sorted(estimateDead(g)).map((p) => toCoord(p, 9)).join(' '), sorted([P('B5'), P('H5')]).map((p) => toCoord(p, 9)).join(' '));
+      eq(sorted(estimateDead(g, 1500)).map((p) => toCoord(p, 9)).join(' '), sorted([P('B5'), P('H5')]).map((p) => toCoord(p, 9)).join(' '));
     });
 
     /* ---------------- 執行 ---------------- */

@@ -77,6 +77,14 @@
 
       <p class="status" id="status" aria-live="polite">輪到黑方落子</p>
 
+      <div class="ai-meter" id="ai-meter" hidden>
+        <div class="ai-meter-row">
+          <span class="ai-winrate" id="ai-winrate">AI 勝率 —</span>
+          <span class="ai-detail" id="ai-detail"></span>
+        </div>
+        <div class="ai-bar" role="progressbar" aria-label="電腦思考進度" aria-valuemin="0" aria-valuemax="100"><i id="ai-bar-fill"></i></div>
+      </div>
+
       <div class="actions" id="actions-play">
         <button class="btn" type="button" data-action="pass">停一手<kbd>P</kbd></button>
         <button class="btn" type="button" data-action="undo">悔棋<kbd>U</kbd></button>
@@ -140,9 +148,10 @@
       <header class="modal-head"><h2 id="ai-title">對電腦</h2><button class="icon-btn" type="button" data-close aria-label="關閉">✕</button></header>
       <fieldset class="choice">
         <legend>難度</legend>
-        <div class="segmented">
+        <div class="segmented levels">
           <label><input type="radio" name="aiLevel" value="easy"><span><b>簡單</b><small>隨機落子・適合入門</small></span></label>
           <label><input type="radio" name="aiLevel" value="normal"><span><b>普通</b><small>會提子救子・推演勝率</small></span></label>
+          <label><input type="radio" name="aiLevel" value="hard"><span><b>困難</b><small>MCTS＋RAVE・每手數萬次模擬</small></span></label>
         </div>
       </fieldset>
       <fieldset class="choice">
@@ -175,6 +184,15 @@
             </div>
           </div>
           <label class="setting-row switch"><span>觸控二次確認落子</span><input type="checkbox" data-setting="touchConfirm"><i aria-hidden="true"></i></label>
+        </section>
+        <section>
+          <h3>電腦</h3>
+          <div class="setting-row range">
+            <span>思考時間（困難）</span>
+            <input type="range" min="1" max="10" step="1" data-range="thinkHard" aria-label="困難難度每手思考秒數">
+            <output data-range-output="thinkHard">3 秒</output>
+          </div>
+          <label class="setting-row switch"><span>AI 視角（思考時顯示候選點與地盤預測）</span><input type="checkbox" data-setting="aiView"><i aria-hidden="true"></i></label>
         </section>
         <section>
           <h3>畫面</h3>
@@ -314,6 +332,12 @@
           <span class="score-total" id="score-white-total">0</span>
         </div>
       </div>
+      <section class="ai-report" id="ai-report" hidden>
+        <h3>電腦這局的表現</h3>
+        <dl class="ai-report-stats" id="ai-report-stats"></dl>
+        <svg class="ai-chart" id="ai-chart" viewBox="0 0 480 100" role="img" aria-label="電腦勝率曲線"></svg>
+        <p class="ai-blunders" id="ai-blunders"></p>
+      </section>
       <div class="modal-actions">
         <button class="btn" type="button" data-close>檢視棋盤</button>
         <button class="btn" type="button" data-action="to-menu">主選單</button>

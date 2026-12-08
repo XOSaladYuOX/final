@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>1142927-FinalTerm 九路圍棋｜電腦對手測試</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0; padding: 32px clamp(16px, 4vw, 48px);
+      font-family: "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", sans-serif;
+      background: #0d0f14; color: #ece6da; line-height: 1.6;
+    }
+    h1 { font-family: "Noto Serif TC", "Songti TC", "PMingLiU", serif; font-weight: 600; margin: 0 0 4px; }
+    .sub { color: #9f998e; margin: 0 0 20px; }
+    h2 { font-size: 1rem; color: #e6c07b; margin: 26px 0 8px; letter-spacing: .05em; }
+    code { font-family: ui-monospace, Consolas, monospace; font-size: .9em; }
+    a { color: #e6c07b; }
+    .checks { display: grid; gap: 6px; max-width: 760px; }
+    .check { padding: 8px 14px; border-radius: 10px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); }
+    .check.ok { background: rgba(80,200,120,.13); border-color: rgba(80,200,120,.45); }
+    .check.bad { background: rgba(255,90,80,.13); border-color: rgba(255,90,80,.45); }
+    .check b { margin-right: 6px; }
+    .check.ok b::before { content: "✔ "; color: #6fe39a; }
+    .check.bad b::before { content: "✘ "; color: #ff7468; }
+    .check.run b::before { content: "… "; color: #e6c07b; }
+    table { border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: .9rem; }
+    th, td { padding: 4px 12px; text-align: left; border-bottom: 1px solid rgba(255,255,255,.07); }
+    th { color: #9f998e; font-weight: 500; }
+    tr.win td:nth-child(3) { color: #8ef0b0; }
+    tr.loss td:nth-child(3) { color: #ff9a90; }
+    .muted { color: #77716a; }
+    .bar { height: 4px; width: 120px; background: rgba(255,255,255,.08); border-radius: 4px; overflow: hidden; display: inline-block; vertical-align: middle; }
+    .bar i { display: block; height: 100%; background: #e6c07b; width: 0; }
+  </style>
+</head>
+<body>
+  <h1>1142927-FinalTerm 九路圍棋 — 電腦對手測試</h1>
+  <p class="sub">
+    開啟後自動執行「困難」（MCTS＋RAVE，<code>js/mcts.js</code>）的速度測試、戰術題，以及對「普通」的自動對戰。
+    全部在 Web Worker 中執行。網址參數：<code>?games=20&amp;secs=3&amp;workers=3</code>。
+    <a href="../index.html">← 回到遊戲</a>
+  </p>
+
+  <div class="checks" id="checks"></div>
+
+  <h2>一、速度</h2>
+  <table><tbody id="speed"><tr><td class="muted">測試中…</td></tr></tbody></table>
+
+  <h2>二、戰術題</h2>
+  <table>
+    <thead><tr><th>類型</th><th>題目</th><th>電腦的答案</th><th>勝率</th><th>模擬次數</th></tr></thead>
+    <tbody id="tactics"></tbody>
+  </table>
+
+  <h2>三、「困難」對「普通」自動對戰（黑白交換）</h2>
+  <table>
+    <thead><tr><th>局</th><th>困難執</th><th>結果</th><th>手數</th><th>每手平均模擬</th><th>每手平均思考</th></tr></thead>
+    <tbody id="games"></tbody>
+  </table>
+
+  <script type="module">
+    import { TACTICS, checkTactic } from './ai-tactics.js';
+
+    const params = new URLSearchParams(location.search);
+    const GAMES = Number(params.get('games') || 20);
+    const SECS = Number(params.get('secs') || 3);
+    const WORKERS = Number(params.get('workers') || Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)));
+    const NEED_WINS = Math.ceil(GAMES * 0.9);
+    const TYPE_NAME = { capture: '能提子時要提', escape: '被叫吃時要逃或做活', eye: '不自填眼', atari: '能叫吃對方時要叫吃' };
+    const $ = (id) => document.getElementById(id);
+    const fmt = (n) => Math.round(n).toLocaleString();
+
+    /** 頂端的檢查項目 */
+    const checks = {};
+    function check(key, label) {
+      const el = document.createElement('div');
+      el.className = 'check run';
+      el.innerHTML = '<b></b><span></span>';
+      el.querySelector('b').textContent = label;
+      $('checks').append(el);
+      checks[key] = el;
+    }
+    function setCheck(key, state, text) {
+      checks[key].className = `check ${state}`;
+      checks[key].querySelector('span').textContent = text;
+    }
+    check('speed', '每秒 playout 數（目標 2 萬以上）');
+    check('tactics', '戰術題全部答對');
+    check('games', `對「普通」${GAMES} 局至少贏 ${NEED_WINS} 局`);
+    check('think', '每手平均思考時間');
+
+    const newWorker = () => new Worker(new URL('./ai-bench-worker.js', import.meta.url), { type: 'module' });
+    const ask = (worker, msg, onMove) => new Promise((resolve) => {
+      worker.onmessage = ({ data }) => {
+        if (data.type === 'move') onMove?.(data);
+        else resolve(data);
+      };
+      worker.postMessage(msg);
+    });
+
+    const workers = Array.from({ length: WORKERS }, newWorker);
+
+    // 一、速度（單一 Worker，避免互相干擾）
+    const sp = await ask(workers[0], { type: 'speed', secs: 3 });
+    $('speed').innerHTML = '';
+    for (const [label, value] of [
+      ['純隨機對局（啟發式 playout，空盤開始）', `${fmt(sp.raw)} 次／秒（平均每局 ${sp.avgMoves.toFixed(0)} 手）`],
+      ['MCTS 搜尋（含選擇、擴展、RAVE 回傳）', `${fmt(sp.search)} 次／秒`],
+    ]) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td></td><td></td>';
+      tr.children[0].textContent = label;
+      tr.children[1].textContent = value;
+      $('speed').append(tr);
+    }
+    setCheck('speed', sp.raw >= 20000 ? 'ok' : 'bad', `純 playout ${fmt(sp.raw)} 次／秒；MCTS 搜尋（開局局面）${fmt(sp.search)} 次／秒`);
+
+    // 二、戰術題（分給各個 Worker 同時解）
+    let solved = 0;
+    const rows = TACTICS.map((t) => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td></td><td></td><td class="muted">思考中…</td><td></td><td></td>';
+      tr.children[0].textContent = TYPE_NAME[t.type];
+      tr.children[1].textContent = t.name;
+      $('tactics').append(tr);
+      return tr;
+    });
+    let next = 0;
+    await Promise.all(workers.map(async (w) => {
+      while (next < TACTICS.length) {
+        const i = next++;
+        const r = await ask(w, { type: 'tactic', index: i, secs: SECS });
+        const result = checkTactic(TACTICS[i], r.move);
+        if (result.ok) solved++;
+        const tr = rows[i];
+        tr.className = result.ok ? 'win' : 'loss';
+        tr.children[2].className = '';
+        tr.children[2].textContent = `${result.ok ? '✔' : '✘'} ${result.detail}`;
+        tr.children[3].textContent = `${Math.round(r.winrate * 100)}%`;
+        tr.children[4].textContent = fmt(r.searched);
+      }
+    }));
+    setCheck('tactics', solved === TACTICS.length ? 'ok' : 'bad', `${solved} / ${TACTICS.length} 題答對（每題思考 ${SECS} 秒）`);
+
+    // 三、自動對戰
+    let wins = 0;
+    let done = 0;
+    let thinkMs = 0;
+    let thinks = 0;
+    let searched = 0;
+    const gameRows = Array.from({ length: GAMES }, (_, i) => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>${i + 1}</td><td>${i % 2 === 0 ? '黑' : '白'}</td><td class="muted">等待中</td><td></td><td></td><td></td>`;
+      $('games').append(tr);
+      return tr;
+    });
+    setCheck('games', 'run', `進行中（${WORKERS} 個 Worker 同時對戰，困難每手 ${SECS} 秒）`);
+    next = 0;
+    await Promise.all(workers.map(async (w) => {
+      while (next < GAMES) {
+        const i = next++;
+        const tr = gameRows[i];
+        tr.children[2].innerHTML = '<span class="bar"><i></i></span>';
+        const r = await ask(w, { type: 'game', index: i, secs: SECS }, (m) => {
+          tr.children[3].textContent = m.moveNumber;
+          tr.querySelector('.bar i').style.width = `${Math.min(100, m.moveNumber * 2)}%`;
+        });
+        done++;
+        if (r.win) wins++;
+        thinkMs += r.thinkMs;
+        thinks += r.thinks;
+        searched += r.searched;
+        tr.className = r.win ? 'win' : 'loss';
+        tr.children[2].textContent = `${r.win ? '勝' : '敗'}・${r.resigned ? '中盤認輸' : r.winner === 0 ? '和局' : `${r.winner === 1 ? 'B' : 'W'}+${r.margin}`}`;
+        tr.children[3].textContent = r.moves;
+        tr.children[4].textContent = r.thinks ? fmt(r.searched / r.thinks) : '—';
+        tr.children[5].textContent = r.thinks ? `${(r.thinkMs / r.thinks / 1000).toFixed(2)} 秒` : '—';
+        setCheck('games', done === GAMES ? (wins >= NEED_WINS ? 'ok' : 'bad') : 'run', `${wins} 勝 ${done - wins} 敗（已完成 ${done} / ${GAMES} 局）`);
+        setCheck('think', done === GAMES ? 'ok' : 'run',
+          `每手平均思考 ${(thinkMs / Math.max(1, thinks) / 1000).toFixed(2)} 秒，平均 ${fmt(searched / Math.max(1, thinks))} 次模擬（${fmt(searched / Math.max(1, thinkMs / 1000))} 次／秒，${WORKERS} 個 Worker 同時執行）`);
+      }
+    }));
+    workers.forEach((w) => w.terminate());
+    document.title = `${wins >= NEED_WINS && solved === TACTICS.length ? '✔' : '✘'} ${document.title}`;
+    window.__benchDone = { wins, games: GAMES, solved, tactics: TACTICS.length, speed: sp, thinkMs: thinkMs / Math.max(1, thinks) };
+  </script>
+</body>
+</html>
