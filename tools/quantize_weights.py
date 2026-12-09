@@ -14,8 +14,9 @@ quantize_weights.py — 主幹卷積權重的 uint8 分組量化（運算仍是 
 onnxruntime 預設不會對 DequantizeLinear 做常數摺疊，所以每次推論才把權重還原成 float32
 （WebGPU 與 WASM 都照常以 float32 計算），記憶體裡只放 uint8 權重。早先的版本用
 Cast → Sub → Mul → Reshape 還原，會在建立 session 時被常數摺疊，瀏覽器記憶體高峰約 850 MB，
-在 iPhone 上實際遇過分頁當掉、自動重新整理；改成 DequantizeLinear 後約 450 MB，
-推論速度只慢 5～10%。
+在 iPhone 上實際遇過分頁當掉、自動重新整理；改成 DequantizeLinear 後約 450 MB。
+桌機用 WASM 時，js/nn-worker.js 會設定 session.disable_quant_qdq 讓它在建立 session 時
+摺疊成 float32（高峰約 590 MB，推論較快）；手機、平板維持每次推論才還原。
 
 為什麼不用 quantize_dynamic：它把每一層的「激發值」也動態量化成 uint8，18 個殘差區塊後誤差
 累積到勝率差 9%、領先目數差 20 目；而且 ConvInteger 無法在 WebGPU 上執行。比較見 README。
