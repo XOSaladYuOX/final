@@ -8,7 +8,7 @@
  *  - 推論一律排隊執行，同一時間只有一批在跑
  *
  * 訊息：
- *  主執行緒 → { type: 'init', id, backend }               載入模型（backend：auto / webgpu / wasm）
+ *  主執行緒 → { type: 'init', id, backend, lowMemory }    載入模型（backend：auto / webgpu / wasm；lowMemory：手機等記憶體少的裝置）
  *           → { type: 'think', id, moves, komi, timeMs }  思考下一手
  *           → { type: 'stop', id }                        取消
  *           → { type: 'ownership', id, moves, komi }      終局：依 ownership 判定死子
@@ -123,14 +123,21 @@ function feeds(s, bin, glob, rows) {
   };
 }
 
-async function createSession(bytes, ep) {
-  const s = await ort.InferenceSession.create(bytes, { executionProviders: [ep], graphOptimizationLevel: 'all' });
+/**
+ * 量化權重用 DequantizeLinear 還原，onnxruntime 預設每次推論才還原（記憶體只放 uint8 權重，高峰約 450 MB）。
+ * 記憶體夠的裝置用 WASM 時，讓它在建立 session 時就常數摺疊成 float32 權重：高峰約 580 MB，推論快約 15%。
+ * WebGPU 在 GPU 上還原權重很快，不需要摺疊
+ */
+async function createSession(bytes, ep, lowMemory) {
+  const options = { executionProviders: [ep], graphOptimizationLevel: 'all' };
+  if (ep === 'wasm' && !lowMemory) options.extra = { session: { disable_quant_qdq: '1' } };
+  const s = await ort.InferenceSession.create(bytes, options);
   await timeBatch(s, BATCH[ep]);
   const ms = await timeBatch(s, BATCH[ep]);
   return { s, rate: BATCH[ep] / (ms / 1000) };
 }
 
-async function load(id, prefer) {
+async function load(id, prefer, lowMemory) {
   const start = performance.now();
   const cache = await openCache();
   const report = (phase) => (loaded, total, cached) => post({ type: 'progress', id, phase, loaded, total, cached });
@@ -144,7 +151,7 @@ async function load(id, prefer) {
   if (prefer !== 'wasm' && (prefer === 'webgpu' || await hardwareGpu())) {
     try {
       trying('webgpu');
-      created = await createSession(bytes, 'webgpu');
+      created = await createSession(bytes, 'webgpu', lowMemory);
       backend = 'webgpu';
       // 自動選擇時，太慢的 GPU（例如很舊的內顯）不如 WASM
       if (prefer === 'auto' && created.rate < 8) {
@@ -159,13 +166,13 @@ async function load(id, prefer) {
   if (!created) {
     trying('wasm');
     try {
-      created = await createSession(bytes, 'wasm');
+      created = await createSession(bytes, 'wasm', lowMemory);
     } catch (error) {
       if (!cached) throw error;
       // 快取的檔案可能不完整：刪掉快取重新下載一次
       await cache.delete(MODEL_URL);
       ({ bytes, cached } = await fetchModel(null, report('download')));
-      created = await createSession(bytes, 'wasm');
+      created = await createSession(bytes, 'wasm', lowMemory);
     }
     backend = 'wasm';
   }
@@ -178,6 +185,7 @@ async function load(id, prefer) {
     backend,
     threads: backend === 'wasm' ? ort.env.wasm.numThreads : 0,
     evalsPerSec: created.rate,
+    lowMemory,
     loadMs: performance.now() - start,
     cached,
     modelMB: bytes.length / 1048576,
@@ -313,7 +321,7 @@ self.onmessage = async ({ data }) => {
       return;
     }
     if (type === 'init') {
-      loading ??= load(id, data.backend ?? 'auto');
+      loading ??= load(id, data.backend ?? 'auto', Boolean(data.lowMemory));
       post({ type: 'result', id, ...await loading });
       return;
     }

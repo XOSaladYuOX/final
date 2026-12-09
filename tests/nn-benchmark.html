@@ -42,7 +42,8 @@
   <p class="sub">
     開啟後自動載入 KataGo 神經網路，讓「變態」（<code>js/nn-worker.js</code>，PUCT）和「困難」（<code>js/ai-worker.js</code>，MCTS＋RAVE）
     自動對戰，黑白交換，並量測模型載入時間、每手思考時間與每秒推論次數。兩個引擎都和遊戲中一樣在 Web Worker 執行。
-    網址參數：<code>?games=10&amp;secs=4&amp;hard=3&amp;backend=auto</code>（secs：變態每手上限秒數；hard：困難每手秒數）。
+    網址參數：<code>?games=10&amp;secs=4&amp;hard=3&amp;backend=auto</code>（secs：變態每手上限秒數；hard：困難每手秒數；
+    另可加 <code>lowMemory=1</code>／<code>0</code>，預設和遊戲相同）。
     <a href="../index.html">← 回到遊戲</a>
   </p>
 
@@ -58,7 +59,7 @@
   <div id="records"></div>
 
   <script type="module">
-    import { WorkerAi } from '../js/ai-client.js';
+    import { WorkerAi, lowMemoryDevice } from '../js/ai-client.js';
     import { Game, PASS } from '../js/game.js';
     import { BLACK, WHITE, toCoord } from '../js/rules.js';
 
@@ -67,6 +68,7 @@
     const SECS = Number(params.get('secs') || 4);
     const HARD_SECS = Number(params.get('hard') || 3);
     const BACKEND = params.get('backend') || 'auto';
+    const LOW_MEMORY = params.has('lowMemory') ? params.get('lowMemory') === '1' : lowMemoryDevice();
     const MAX_MOVES = 200;
     const $ = (id) => document.getElementById(id);
 
@@ -94,14 +96,14 @@
     const t0 = performance.now();
     let info;
     try {
-      info = await nn.request('init', { backend: BACKEND }, (p) => {
+      info = await nn.request('init', { backend: BACKEND, lowMemory: LOW_MEMORY }, (p) => {
         if (p.phase === 'download') setCheck('load', 'run', `下載 ${(p.loaded / 1048576).toFixed(1)} / ${(p.total / 1048576).toFixed(1)} MB`);
       });
     } catch (error) {
       setCheck('load', 'bad', `失敗：${error.message}`);
       throw error;
     }
-    setCheck('load', 'ok', `${((performance.now() - t0) / 1000).toFixed(1)} 秒（${info.cached ? '來自 Cache API 快取' : '下載'} ${info.modelMB.toFixed(1)} MB＋建立推論引擎）・後端 ${info.backend.toUpperCase()}${info.threads ? `（${info.threads} 執行緒）` : ''}・crossOriginIsolated=${self.crossOriginIsolated}`);
+    setCheck('load', 'ok', `${((performance.now() - t0) / 1000).toFixed(1)} 秒（${info.cached ? '來自 Cache API 快取' : '下載'} ${info.modelMB.toFixed(1)} MB＋建立推論引擎）・後端 ${info.backend.toUpperCase()}${info.threads ? `（${info.threads} 執行緒）` : ''}${info.lowMemory ? '・省記憶體模式' : ''}・crossOriginIsolated=${self.crossOriginIsolated}`);
 
     /** 一局：回傳勝負與「變態」的統計 */
     async function playGame(index, row) {

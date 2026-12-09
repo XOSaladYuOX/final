@@ -19,7 +19,7 @@ import { motion } from './tween.js';
 import { UI } from './ui.js';
 import { AudioEngine } from './audio.js';
 import { chooseMove, estimateDead } from './ai.js';
-import { WorkerAi } from './ai-client.js';
+import { WorkerAi, lowMemoryDevice } from './ai-client.js';
 
 const SETTINGS_KEY = 'go9-1142927:settings';
 const GAME_KEY = 'go9-1142927:game';
@@ -515,7 +515,9 @@ class App {
     this.ui.showNnLoading({ phase: 'start', retry: crashed });
     if (this.screen === 'game') this.ui.openModal('modal-nn');
     try {
-      this.nnInfo = await this.engines.insane.request('init', { backend: this.nnBackend }, (p) => {
+      // 當掉過一次之後也一律省記憶體
+      const lowMemory = lowMemoryDevice() || this.nnBackend !== 'auto';
+      this.nnInfo = await this.engines.insane.request('init', { backend: this.nnBackend, lowMemory }, (p) => {
         if (p.phase === 'init') writeJSON(NN_ATTEMPT_KEY, p.backend);
         this.ui.showNnLoading({ ...p, retry: crashed });
       });
