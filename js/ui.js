@@ -350,7 +350,9 @@ export class UI {
   showNnLoading(p) {
     const mb = (bytes) => (bytes / 1048576).toFixed(1);
     const failed = p.phase === 'error';
-    let text = '準備下載 KataGo 神經網路模型…';
+    let text = p.retry
+      ? '上次載入時頁面被重新整理了（多半是裝置記憶體不足），這次改用 WASM 再試一次…'
+      : '準備下載 KataGo 神經網路模型…';
     let detail = '';
     let progress = 0;
     if (p.phase === 'download') {
@@ -358,9 +360,12 @@ export class UI {
       detail = `${mb(p.loaded)} / ${mb(p.total)} MB`;
       progress = p.loaded / p.total;
     } else if (p.phase === 'init') {
-      text = '建立推論引擎（優先使用 WebGPU，不支援時改用 WASM）…';
-      detail = '模型已就緒，正在初始化';
+      text = `建立推論引擎（${p.backend === 'webgpu' ? 'WebGPU' : 'WASM'}）…`;
+      detail = p.retry ? '上次載入時頁面被重新整理了，這次改用 WASM' : '模型已就緒，正在初始化（手機可能需要十幾秒）';
       progress = 1;
+    } else if (failed && p.crashed) {
+      text = '這台裝置上次載入神經網路時頁面被重新整理了（多半是記憶體不足），所以這局改用「困難」（MCTS）。';
+      detail = '想再試一次：回主選單，在「對電腦」重新選「變態」開新局。';
     } else if (failed) {
       text = '無法載入神經網路（網路中斷，或瀏覽器不支援 WebAssembly／Web Worker）。已自動改用「困難」（MCTS）。';
       detail = p.message;

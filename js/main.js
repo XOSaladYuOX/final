@@ -23,6 +23,9 @@ import { WorkerAi } from './ai-client.js';
 
 const SETTINGS_KEY = 'go9-1142927:settings';
 const GAME_KEY = 'go9-1142927:game';
+// 「變態」載入中的後端：載入完成（或使用者自己離開頁面）就清掉；重新開啟時還在，代表上次分頁當掉了
+const NN_ATTEMPT_KEY = 'go9-1142927:nn-attempt';
+const NN_BACKEND_KEY = 'go9-1142927:nn-backend';  // auto → wasm（WebGPU 當掉過）→ off（WASM 也當掉過）
 const DEFAULT_SETTINGS = {
   komi: 7,
   atariWarning: true,
@@ -112,6 +115,8 @@ class App {
     };
     this.nnInfo = null;                                  // 「變態」神經網路載入後的資訊（後端、速度）
     this.nnLoading = null;                               // 載入中的 Promise
+    this.nnCrashed = false;                              // 上次載入時分頁當掉、這次改用較保守的方式
+    this.nnBackend = this.#checkNnCrash();
     this.aiLog = [];                                     // 電腦每手的勝率與模擬次數（終局報告用）
     this.aiEval = null;                                  // 電腦最近一次的評估（面板顯示）
 
@@ -176,7 +181,11 @@ class App {
     });
 
     window.addEventListener('keydown', (e) => this.#onKey(e));
-    window.addEventListener('pagehide', () => this.#save());
+    window.addEventListener('pagehide', () => {
+      this.#save();
+      // 使用者自己重新整理或離開：不算載入失敗（分頁被系統關掉時不會觸發 pagehide）
+      writeJSON(NN_ATTEMPT_KEY, null);
+    });
     document.addEventListener('visibilitychange', () => {
       this.clockLast = performance.now();
       if (document.hidden) this.#save();
@@ -221,6 +230,11 @@ class App {
       case 'start-pvp': this.ui.closeAllModals(); this.#startGame({ type: 'pvp' }); break;
       case 'open-ai': this.ui.openModal('modal-ai'); break;
       case 'start-ai':
+        // 自己再選一次「變態」開新局：即使上次當掉過也再用 WASM 試一次
+        if (this.settings.aiLevel === 'insane' && this.nnBackend === 'off') {
+          this.nnBackend = 'wasm';
+          writeJSON(NN_BACKEND_KEY, 'wasm');
+        }
         this.ui.closeAllModals();
         this.#startGame({ type: 'ai', level: this.settings.aiLevel, human: this.settings.aiHuman });
         break;
@@ -465,6 +479,21 @@ class App {
       && recent.every((e, i) => e.winrate < RESIGN_WINRATE && (i === 0 || e.move - recent[i - 1].move === 2));
   }
 
+  /**
+   * 上次載入神經網路時分頁當掉（建立推論引擎時記憶體不足，手機瀏覽器會直接重新整理頁面）：
+   * WebGPU 當掉過就改用 WASM；WASM 也當掉過就先不載入，「變態」改由「困難」接手，避免一直重新整理
+   */
+  #checkNnCrash() {
+    const attempt = readJSON(NN_ATTEMPT_KEY);
+    const saved = readJSON(NN_BACKEND_KEY);
+    if (!attempt) return saved === 'wasm' || saved === 'off' ? saved : 'auto';
+    const backend = attempt === 'webgpu' ? 'wasm' : 'off';
+    writeJSON(NN_BACKEND_KEY, backend);
+    writeJSON(NN_ATTEMPT_KEY, null);
+    this.nnCrashed = true;
+    return backend;
+  }
+
   /** 「變態」：載入神經網路（只載入一次，其他地方呼叫時共用同一個 Promise）；回傳是否成功 */
   #prepareNn() {
     if (this.nnInfo) return Promise.resolve(true);
@@ -474,10 +503,23 @@ class App {
 
   /** 顯示下載進度（MB）並等待 Worker 載入模型；失敗時這局改用「困難」並說明原因 */
   async #loadNn() {
-    this.ui.showNnLoading({ phase: 'start' });
+    const crashed = this.nnCrashed;
+    this.nnCrashed = false;
+    if (this.nnBackend === 'off') {
+      this.#fallbackToHard();
+      this.ui.showNnLoading({ phase: 'error', crashed: true });
+      if (this.screen === 'game') this.ui.openModal('modal-nn');
+      else this.ui.toast('這台裝置上次載入神經網路時頁面重新整理了，已改用「困難」', 'error');
+      return false;
+    }
+    this.ui.showNnLoading({ phase: 'start', retry: crashed });
     if (this.screen === 'game') this.ui.openModal('modal-nn');
     try {
-      this.nnInfo = await this.engines.insane.request('init', { backend: 'auto' }, (p) => this.ui.showNnLoading(p));
+      this.nnInfo = await this.engines.insane.request('init', { backend: this.nnBackend }, (p) => {
+        if (p.phase === 'init') writeJSON(NN_ATTEMPT_KEY, p.backend);
+        this.ui.showNnLoading({ ...p, retry: crashed });
+      });
+      writeJSON(NN_ATTEMPT_KEY, null);
       this.ui.closeModal('modal-nn');
       const { backend, threads } = this.nnInfo;
       this.ui.toast(`神經網路已就緒（${backend === 'webgpu' ? 'WebGPU' : `WASM・${threads} 執行緒`}）`);
@@ -485,6 +527,7 @@ class App {
       return true;
     } catch (error) {
       console.error(error);
+      writeJSON(NN_ATTEMPT_KEY, null);
       this.#fallbackToHard();
       this.ui.showNnLoading({ phase: 'error', message: error.message });
       if (this.screen === 'game') this.ui.openModal('modal-nn');
