@@ -38,7 +38,8 @@
   <p class="sub">
     開啟後自動比對瀏覽器端（<code>js/nn-features.js</code>＋<code>js/nn-worker.js</code>）與 Python＋onnxruntime 的參考值
     <code>tests/nn-reference.json</code>：特徵必須完全相同，policy、勝率、領先目數、ownership 誤差都要小於 1e-3。
-    網址參數 <code>?backend=wasm</code> 或 <code>?backend=webgpu</code> 可指定推論後端（預設自動選擇）。
+    網址參數 <code>?backend=wasm</code> 或 <code>?backend=webgpu</code> 可指定推論後端（預設自動選擇）；
+    <code>?lowMemory=1</code>／<code>0</code> 指定是否用省記憶體的方式載入（預設和遊戲相同：手機、平板用省記憶體模式）。
     <a href="../index.html">← 回到遊戲</a>
   </p>
 
@@ -52,11 +53,13 @@
 
   <script type="module">
     import { NnState, rawFeatures, NUM_BIN, NUM_GLOBAL, AREA, PASS_POS } from '../js/nn-features.js';
-    import { WorkerAi } from '../js/ai-client.js';
+    import { WorkerAi, lowMemoryDevice } from '../js/ai-client.js';
 
     const TOLERANCE = 1e-3;
     const COLS = 'ABCDEFGHJ';
     const backend = new URLSearchParams(location.search).get('backend') ?? 'auto';
+    const lowMemoryParam = new URLSearchParams(location.search).get('lowMemory');
+    const lowMemory = lowMemoryParam === null ? lowMemoryDevice() : lowMemoryParam === '1';
     const $ = (id) => document.getElementById(id);
 
     /** 新增一項檢查，回傳設定結果的函式 */
@@ -107,7 +110,7 @@
       const t0 = performance.now();
       let info;
       try {
-        info = await ai.request('init', { backend }, (p) => {
+        info = await ai.request('init', { backend, lowMemory }, (p) => {
           if (p.phase === 'download') doneLoad(true, `下載中 ${(p.loaded / 1048576).toFixed(1)} / ${(p.total / 1048576).toFixed(1)} MB${p.cached ? '（快取）' : ''}`);
           else doneLoad(true, '建立推論工作階段…');
         });
@@ -116,7 +119,7 @@
         window.nnTestResult = { pass: false, error: error.message };
         return;
       }
-      doneLoad(true, `後端 ${info.backend.toUpperCase()}${info.threads ? `（${info.threads} 執行緒）` : ''}・${info.modelMB.toFixed(1)} MB${info.cached ? '（來自快取）' : ''}・載入 ${(info.loadMs / 1000).toFixed(1)} 秒・crossOriginIsolated=${self.crossOriginIsolated}`);
+      doneLoad(true, `後端 ${info.backend.toUpperCase()}${info.threads ? `（${info.threads} 執行緒）` : ''}・${info.modelMB.toFixed(1)} MB${info.cached ? '（來自快取）' : ''}${info.lowMemory ? '・省記憶體模式' : ''}・載入 ${(info.loadMs / 1000).toFixed(1)} 秒・crossOriginIsolated=${self.crossOriginIsolated}`);
 
       // 三、推論輸出
       const doneOut = check(`推論輸出與參考值一致（誤差 < ${TOLERANCE}）`);

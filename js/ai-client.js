@@ -4,6 +4,14 @@
  * 每次思考都有編號，取消（悔棋、新局、回主選單）後舊的結果會被丟棄。
  * Worker 第一次用到時才建立，之後一直沿用（引擎可以重用上一手的搜尋樹）。
  */
+
+/** 手機、平板或記憶體 4 GB 以下的裝置：「變態」的神經網路用省記憶體的方式載入 */
+export function lowMemoryDevice() {
+  const ua = navigator.userAgent;
+  const touchMac = /Macintosh/.test(ua) && navigator.maxTouchPoints > 1; // iPadOS 的 Safari 自稱 Mac
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || touchMac || (navigator.deviceMemory ?? 8) <= 4;
+}
+
 export class WorkerAi {
   /** @param {string|URL} url Worker 模組的網址 */
   constructor(url) {

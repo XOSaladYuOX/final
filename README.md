@@ -88,7 +88,7 @@
   - 用模擬統計每點最後的歸屬，超過 70% 歸對方的棋子自動標為死子
   - 思考時顯示進度條與即時勝率（「AI 勝率 78%」），並在棋盤上淡淡標出前 3 個候選點與地盤預測（設定中的「AI 視角」可關閉）；對局結束後顯示平均模擬次數、平均思考時間，以及電腦勝率曲線和你的敗著
 - **變態**：**KataGo 神經網路＋PUCT 搜尋＋Web Worker**，全部在瀏覽器本機推論，不需要後端伺服器，GitHub Pages 就能執行
-  - 模型：KataGo 官方的 9 路專用網路 `kata9x9-b18c384nbt`（18 個 nested bottleneck 殘差區塊、384 通道），轉成 ONNX 並量化後為 28.3 MB（`models/`，來源與授權見[致謝](#致謝與授權)）
+  - 模型：KataGo 官方的 9 路專用網路 `kata9x9-b18c384nbt`（18 個 nested bottleneck 殘差區塊、384 通道），轉成 ONNX 並量化後為 29.8 MB（`models/`，來源與授權見[致謝](#致謝與授權)）
   - 推論：onnxruntime-web 在 Web Worker（`nn-worker.js`）中執行，主畫面不會卡頓。優先使用 WebGPU；不支援、只有軟體模擬的 GPU 或速度太慢時改用 WASM（多執行緒＋SIMD）。WASM 多執行緒需要 cross-origin isolation，GitHub Pages 不能設定標頭，所以用 coi-serviceworker 補上 COOP／COEP；仍然不行時改用單執行緒
   - 第一次選「變態」時顯示模型下載進度條（MB），模型存進 Cache API，之後開啟直接從快取讀取
   - 輸入特徵（`nn-features.js`、`kata-board.js`）照 KataGo 的 `nninputs.cpp`（fillRowV7）與 python 的 `board.py` 逐行移植：22 個平面特徵（棋子、氣數、劫與全局同形禁止點、最近 5 手、征子、Benson 活棋範圍）加上 19 個全域特徵（停一手紀錄、貼目、規則、貼目奇偶）。規則設定為中國規則數子法、貼目 7、禁止自殺、全局同形禁止
@@ -99,6 +99,7 @@
   - 點死子：終局直接用 ownership 判定，整串棋的平均歸屬絕對值大於 0.6 且屬於對方的才標為死子，不需要手動點
   - 思考時顯示 AI 勝率、目前領先目數與 visits 進度；可開關的「AI 視角」以漸層色顯示 ownership 地盤預測，並標出前 3 個候選點與各自的機率；對局結束後顯示勝率曲線，並標出你的敗著（讓 AI 勝率跳升最多的幾手）
   - 模型載入失敗或瀏覽器不支援時顯示提示，自動改用「困難」繼續
+  - 記憶體：手機、平板（以及記憶體 4 GB 以下或曾經當掉過的裝置）用省記憶體模式，建立推論引擎時瀏覽器的記憶體高峰約 450 MB；桌機用 WASM 時先把量化權重展開成 float32，高峰約 590 MB、推論較快。早先的做法高峰約 850 MB，在 iPhone 上實際遇過載入時分頁當掉、自動重新整理，多半就是記憶體不足。如果載入途中分頁還是當掉，下次開啟會發現：WebGPU 當掉過就改用 WASM；WASM 也當掉過，就把這局交給「困難」並說明原因，不會一直重新整理。想再試，在選單重新選「變態」開新局即可
 - 電腦思考時顯示「思考中…」，至少等待 0.4～0.8 秒才落子，看起來比較自然；簡單和普通的計算會分段讓出主執行緒，動畫不會卡頓
 - 可選擇執黑或執白；終局時電腦會自動標記死子
 
@@ -116,12 +117,13 @@
 | 項目 | 結果 |
 | --- | --- |
 | 特徵編碼（`tests/nn-test.html`） | 22 個參考盤面的平面特徵、全域特徵與合法手和 Python 完全相同；另外以 2,341 個隨機盤面做模糊比對，也全部相同 |
-| 推論輸出與 Python＋onnxruntime 參考值 | WASM 最大誤差 1.2e-4、WebGPU 最大誤差 2.6e-4（policy、勝率、領先目數、ownership，標準為 < 1e-3） |
+| 推論輸出與 Python＋onnxruntime 參考值 | WASM 最大誤差 5.0e-5（桌機模式與省記憶體模式相同）、WebGPU 最大誤差 1.6e-4（policy、勝率、領先目數、ownership，標準為 < 1e-3） |
 | Python 參考值與 KataGo 引擎本身（`kata-raw-nn`）| 未量化模型：policy 2e-6、勝率 1e-6、領先目數 5e-4、ownership 6e-6 |
-| 「變態」對「困難」自動對戰（`tests/nn-benchmark.html`） | 進行中：已完成的對局「變態」全勝（10 局跑完後更新） |
-| 模型載入時間 | 約 4.5 秒（從本機伺服器下載 28.3 MB＋建立 WASM 推論引擎；之後從 Cache API 讀取） |
-| 每手平均思考時間 | 3.60 秒（時間上限 4 秒），平均每手 45 visits |
-| 每秒推論次數 | 約 13.5 次／秒（WASM，3 執行緒，批次 8） |
+| 「變態」對「困難」自動對戰（`tests/nn-benchmark.html`） | 10 局（黑白交換，變態每手上限 4 秒、困難每手 3 秒）**10 勝 0 敗**：5 局「困難」中盤認輸，5 局終局數子（W+28、B+74、W+88、B+32、W+88）；沒有任何不合法著手 |
+| 模型載入時間 | 5.5 秒（從本機伺服器下載 29.8 MB＋建立 WASM 推論引擎；第二次開啟從 Cache API 讀取） |
+| 建立推論引擎時的記憶體高峰 | 桌機約 590 MB；手機用的省記憶體模式約 450 MB（量化權重改用 DequantizeLinear 之前約 850 MB） |
+| 每手平均思考時間 | 3.93 秒（時間上限 4 秒），平均每手 43 visits |
+| 每秒推論次數 | 對局中 12.4 次／秒（WASM，3 執行緒，批次 8） |
 
 以上數據是在沒有 GPU 的雲端容器（4 核 CPU、headless Chromium，WASM 3 執行緒）量測，所以 visits 沒有達到 WASM 100 的目標；一般筆電的 CPU 核心較多、單核也較快，用 WebGPU 時更快。在自己的電腦上用 Chrome 開啟 `tests/nn-benchmark.html` 就能量測載入時間、每手思考時間與每秒推論次數。
 
@@ -135,9 +137,11 @@ KataGo 的原始模型（`.bin.gz`）以 `tools/katago_to_onnx.py` 照 KataGo �
 | float16 | 約 53 MB | 7.4e-4 | 1.5e-3 | 0.04 目 | 2.3e-3 | ✔ |
 | onnxruntime `quantize_dynamic`（uint8） | 26.6 MB | 9e-2 | 9e-2 | 20 目 | 0.46 | ✘ |
 | 只量化權重、每個輸出通道一組（uint8） | 26.6 MB | 4e-2 | 4e-2 | 3 目 | 0.1 | ✔ |
-| **只量化權重、每 32 個權重一組（uint8，採用）** | **28.3 MB** | 1.4e-2 | 4.4e-3 | 0.24 目 | 2.3e-2 | ✔ |
+| **只量化權重、每 32 個權重一組（uint8，採用）** | **29.8 MB** | 1.4e-2 | 4.4e-3 | 0.24 目 | 2.3e-2 | ✔ |
 
-`quantize_dynamic` 會把每一層的激發值也動態量化，18 個殘差區塊後誤差累積到勝率差 9%、領先目數差 20 目，而且產生的 ConvInteger 不能在 WebGPU 上執行，所以沒有採用。改用 `tools/quantize_weights.py`：殘差主幹的卷積權重（佔全部權重的 99%）每 32 個一組存成 uint8，各組有自己的 scale（float16）與 zero point；還原用的是一般的 Cast／Sub／Mul 運算，onnxruntime 建立 session 時會做常數摺疊，所以推論仍是 float32、速度和未量化相同。檔案小於 40 MB，不需要改用較小的網路。
+`quantize_dynamic` 會把每一層的激發值也動態量化，18 個殘差區塊後誤差累積到勝率差 9%、領先目數差 20 目，而且產生的 ConvInteger 不能在 WebGPU 上執行，所以沒有採用。改用 `tools/quantize_weights.py`：殘差主幹的卷積權重（佔全部權重的 99%）每 32 個一組存成 uint8，各組有自己的 scale（float16 精度）與 zero point；還原用一個 DequantizeLinear（opset 21 的分塊量化），推論仍是 float32。檔案小於 40 MB，不需要改用較小的網路。
+
+最早的版本用 Cast／Sub／Mul 還原權重，onnxruntime 建立 session 時會把它們常數摺疊成 float32，瀏覽器記憶體高峰約 850 MB，在 iPhone 上實際遇過分頁當掉並自動重新整理。改用 DequantizeLinear 後，onnxruntime 預設不會把它常數摺疊：記憶體裡只放 uint8 權重、每次推論才還原，高峰降到約 450 MB，但 WASM 的推論慢約 15～30%，所以只在手機、平板等記憶體少的裝置這樣做（省記憶體模式）。桌機用 WASM 時設定 `session.disable_quant_qdq`，讓 onnxruntime 在建立 session 時把它摺疊成 float32 權重，高峰約 590 MB、速度和原本相同。WebGPU 在 GPU 上還原權重很快，一律不摺疊，整張圖都在 GPU 上執行。
 
 **程式合成的音樂與音效**
 
@@ -180,7 +184,7 @@ KataGo 的原始模型（`.bin.gz`）以 `tools/katago_to_onnx.py` 照 KataGo �
 │   ├── nn-reference.json  Python＋onnxruntime 算出的參考值（22 個盤面）
 │   └── nn-benchmark.html  「變態」對「困難」自動對戰，量測載入時間、思考時間與推論速度
 ├── models/
-│   ├── kata9x9-b18c384nbt.onnx  KataGo 9 路網路（量化後 28.3 MB）
+│   ├── kata9x9-b18c384nbt.onnx  KataGo 9 路網路（量化後 29.8 MB）
 │   └── LICENSE-KataGo.txt       模型來源與 KataGo 授權
 ├── vendor/
 │   └── onnxruntime-web/   onnxruntime-web 1.31.1（WebGPU＋WASM 版，未修改）與授權
@@ -222,8 +226,8 @@ python -m http.server 8000
 
 「變態」有兩個驗證頁：
 
-- <http://localhost:8000/tests/nn-test.html>：特徵編碼必須和 `tests/nn-reference.json` 完全相同，推論輸出誤差小於 1e-3。`?backend=wasm` 或 `?backend=webgpu` 可指定推論後端
-- <http://localhost:8000/tests/nn-benchmark.html>：「變態」對「困難」自動對戰 10 局（黑白交換），並量測模型載入時間、每手思考時間與每秒推論次數。網址參數：`?games=10&secs=4&hard=3&backend=auto`
+- <http://localhost:8000/tests/nn-test.html>：特徵編碼必須和 `tests/nn-reference.json` 完全相同，推論輸出誤差小於 1e-3。`?backend=wasm` 或 `?backend=webgpu` 可指定推論後端，`?lowMemory=1`／`0` 指定是否用省記憶體模式（預設和遊戲相同）
+- <http://localhost:8000/tests/nn-benchmark.html>：「變態」對「困難」自動對戰 10 局（黑白交換），並量測模型載入時間、每手思考時間與每秒推論次數。網址參數：`?games=10&secs=4&hard=3&backend=auto`，另可加 `lowMemory=1`／`0`
 
 第一次開啟時 `coi-serviceworker.js` 會註冊 Service Worker 並自動重新整理一次，之後頁面就是 cross-origin isolated，WASM 可以用多執行緒。
 

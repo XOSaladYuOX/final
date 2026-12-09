@@ -8,7 +8,7 @@
  *  - 推論一律排隊執行，同一時間只有一批在跑
  *
  * 訊息：
- *  主執行緒 → { type: 'init', id, backend }               載入模型（backend：auto / webgpu / wasm）
+ *  主執行緒 → { type: 'init', id, backend, lowMemory }    載入模型（backend：auto / webgpu / wasm；lowMemory：手機等記憶體少的裝置）
  *           → { type: 'think', id, moves, komi, timeMs }  思考下一手
  *           → { type: 'stop', id }                        取消
  *           → { type: 'ownership', id, moves, komi }      終局：依 ownership 判定死子
@@ -22,9 +22,9 @@ import { PuctSearch, boardCells, deadStones } from './puct.js';
 import { BLACK } from './rules.js';
 
 const MODEL_URL = new URL('../models/kata9x9-b18c384nbt.onnx', import.meta.url).href;
-const MODEL_BYTES = 29650096;             // 無法從標頭得知檔案大小時用來顯示進度
+const MODEL_BYTES = 31255590;             // 無法從標頭得知檔案大小時用來顯示進度
 const CACHE_PREFIX = 'go9-1142927-model';
-const CACHE_NAME = `${CACHE_PREFIX}-v1`;  // 換模型時改版本號，舊的快取會被刪除
+const CACHE_NAME = `${CACHE_PREFIX}-v2`;  // 換模型時改版本號，舊的快取會被刪除
 const BATCH = { webgpu: 16, wasm: 8 };    // 每批推論的盤面數
 const MAX_VISITS = { webgpu: 800, wasm: 400 };
 const PROGRESS_MS = 150;
@@ -56,20 +56,27 @@ async function fetchModel(cache, onProgress) {
   let response = cache ? await cache.match(MODEL_URL) : null;
   const cached = Boolean(response);
   if (!response) {
-    response = await fetch(MODEL_URL);
+    // no-cache：向伺服器確認過才用瀏覽器的 HTTP 快取，換模型後不會拿到舊檔
+    response = await fetch(MODEL_URL, { cache: 'no-cache' });
     if (!response.ok) throw new Error(`模型下載失敗（HTTP ${response.status}）`);
   }
   // 伺服器有壓縮傳輸時 Content-Length 是壓縮後的大小，改用已知的檔案大小顯示進度
   const compressed = Boolean(response.headers.get('content-encoding'));
   const total = (!compressed && Number(response.headers.get('content-length'))) || MODEL_BYTES;
+  // 直接寫進預先配置的緩衝區（不先存成許多小塊再合併），省下一份模型大小的記憶體
+  let bytes = new Uint8Array(total);
   const reader = response.body.getReader();
-  const chunks = [];
   let loaded = 0;
   let lastReport = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    chunks.push(value);
+    if (loaded + value.length > bytes.length) {
+      const grown = new Uint8Array(Math.max(bytes.length * 1.25, loaded + value.length) | 0);
+      grown.set(bytes.subarray(0, loaded));
+      bytes = grown;
+    }
+    bytes.set(value, loaded);
     loaded += value.length;
     const now = performance.now();
     if (now - lastReport > 100) {
@@ -77,14 +84,8 @@ async function fetchModel(cache, onProgress) {
       onProgress(loaded, Math.max(total, loaded), cached);
     }
   }
-  const bytes = new Uint8Array(loaded);
-  let offset = 0;
-  for (const c of chunks) {
-    bytes.set(c, offset);
-    offset += c.length;
-  }
   onProgress(loaded, loaded, cached);
-  return { bytes, cached };
+  return { bytes: loaded === bytes.length ? bytes : bytes.slice(0, loaded), cached };
 }
 
 /* ---------------- 推論後端 ---------------- */
@@ -122,26 +123,35 @@ function feeds(s, bin, glob, rows) {
   };
 }
 
-async function createSession(bytes, ep) {
-  const s = await ort.InferenceSession.create(bytes, { executionProviders: [ep], graphOptimizationLevel: 'all' });
+/**
+ * 量化權重用 DequantizeLinear 還原，onnxruntime 預設每次推論才還原（記憶體只放 uint8 權重，高峰約 450 MB）。
+ * 記憶體夠的裝置用 WASM 時，讓它在建立 session 時就常數摺疊成 float32 權重：高峰約 580 MB，推論快約 15%。
+ * WebGPU 在 GPU 上還原權重很快，不需要摺疊
+ */
+async function createSession(bytes, ep, lowMemory) {
+  const options = { executionProviders: [ep], graphOptimizationLevel: 'all' };
+  if (ep === 'wasm' && !lowMemory) options.extra = { session: { disable_quant_qdq: '1' } };
+  const s = await ort.InferenceSession.create(bytes, options);
   await timeBatch(s, BATCH[ep]);
   const ms = await timeBatch(s, BATCH[ep]);
   return { s, rate: BATCH[ep] / (ms / 1000) };
 }
 
-async function load(id, prefer) {
+async function load(id, prefer, lowMemory) {
   const start = performance.now();
   const cache = await openCache();
   const report = (phase) => (loaded, total, cached) => post({ type: 'progress', id, phase, loaded, total, cached });
   let { bytes, cached } = await fetchModel(cache, report('download'));
   ort.env.wasm.wasmPaths = new URL('../vendor/onnxruntime-web/', import.meta.url).href;
   ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 1)) : 1;
-  post({ type: 'progress', id, phase: 'init' });
+  // 每次建立推論引擎前告訴主執行緒用哪個後端：萬一記憶體不足讓分頁當掉，下次就知道要避開它
+  const trying = (ep) => post({ type: 'progress', id, phase: 'init', backend: ep });
 
   let created = null;
   if (prefer !== 'wasm' && (prefer === 'webgpu' || await hardwareGpu())) {
     try {
-      created = await createSession(bytes, 'webgpu');
+      trying('webgpu');
+      created = await createSession(bytes, 'webgpu', lowMemory);
       backend = 'webgpu';
       // 自動選擇時，太慢的 GPU（例如很舊的內顯）不如 WASM
       if (prefer === 'auto' && created.rate < 8) {
@@ -154,14 +164,15 @@ async function load(id, prefer) {
     }
   }
   if (!created) {
+    trying('wasm');
     try {
-      created = await createSession(bytes, 'wasm');
+      created = await createSession(bytes, 'wasm', lowMemory);
     } catch (error) {
       if (!cached) throw error;
       // 快取的檔案可能不完整：刪掉快取重新下載一次
       await cache.delete(MODEL_URL);
       ({ bytes, cached } = await fetchModel(null, report('download')));
-      created = await createSession(bytes, 'wasm');
+      created = await createSession(bytes, 'wasm', lowMemory);
     }
     backend = 'wasm';
   }
@@ -174,6 +185,7 @@ async function load(id, prefer) {
     backend,
     threads: backend === 'wasm' ? ort.env.wasm.numThreads : 0,
     evalsPerSec: created.rate,
+    lowMemory,
     loadMs: performance.now() - start,
     cached,
     modelMB: bytes.length / 1048576,
@@ -309,7 +321,7 @@ self.onmessage = async ({ data }) => {
       return;
     }
     if (type === 'init') {
-      loading ??= load(id, data.backend ?? 'auto');
+      loading ??= load(id, data.backend ?? 'auto', Boolean(data.lowMemory));
       post({ type: 'result', id, ...await loading });
       return;
     }
